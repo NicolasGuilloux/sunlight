@@ -1,13 +1,24 @@
 # Sunlight
 
-Companion service for [Moonshine](https://github.com/NicolasGuilloux/moonshine-iOS). It runs next to Sunshine on the gaming PC (Linux or Windows), aggregates game stores (Steam first) and lets Moonshine list, install and track games without starting a stream.
+Companion service for [Moonshine](https://github.com/NicolasGuilloux/moonshine-iOS). It runs next to Sunshine on the gaming PC (Linux or Windows), aggregates game **providers** (Steam first; emulators and other stores next) and lets Moonshine list, install, describe, launch and stop games.
 
 See [COMPANION.md](COMPANION.md) for the design notes and the decisions taken for the open questions.
 
-**Status:** step 1 of the plan (Steam MVP, server side). Unit-tested and tried against a fake Steam installation and in Docker; **not yet tried against a real Steam client**. See [What still needs a real PC](#what-still-needs-a-real-pc).
+**Status:** Steam MVP plus the provider framework (launch, stop, metadata, SteamGridDB, tags and categories), games added by hand, declarative providers for emulators (with a built-in Lichii type), an MCP server for AI assistants, a web UI and a user service installer. Running inside steam-headless next to Sunshine; Lichii games listed there with their artwork and play time. Unit-tested, and launch/stop tried end to end in a Linux container with a fake Steam client; **not yet tried against a real Steam client or Sunshine**. See [What still needs a real PC](#what-still-needs-a-real-pc).
 
 ## Features
 
+- **Providers**: each source of games is a module that lists its games and declares what else it supports: launching (and so stopping), installing, metadata. Steam supports all of them. `GET /v1/providers` lists them with their capabilities. See [Providers](#providers).
+- Games start **through Sunshine**: a Sunshine app runs `sunlight launch`, which starts the game next to the display, follows it, and stops it when the stream is closed. Sunshine's stream parameters (client resolution, fps, HDR...) reach the provider, which can adapt the command line.
+- **Games added by hand** (a name and a command) and **custom providers**: a JSON definition scans folders of ROMs and starts each file with an emulator command. See [Manual games and custom providers](#manual-games-and-custom-providers).
+- **Lichii** (Nintendo Switch and Switch 2 emulator) out of the box: AppImage, game folders and play time are read from Lichii's own files. See [Lichii](#lichii).
+- **MCP server** so an AI assistant can list and start games, add games, or write a provider for an emulator. See [AI assistants (MCP)](#ai-assistants-mcp).
+- **Categories and tags** for every game, to filter the library: Steam categories are the store genres, Steam tags are the store features plus your Steam collections (and Favorites / Hidden). See [Categories and tags](#categories-and-tags).
+- **Web UI** on the same HTTPS port to run everything remotely: library with filters, game pages, launch / stop / install / uninstall, games added by hand, provider editor with preview, downloads and sessions, device pairing, MCP tokens, system status, logs. See [Web UI](#web-ui).
+- **Runs as a service** of the Steam user: `sunlight service install` sets up a systemd user unit on Linux or a logon task on Windows. See [Running as a service](#running-as-a-service).
+- Game descriptions, genres, developers, release date, screenshots and trailers from the Steam store (no key, cached, in the client's language).
+- Artwork for every provider from [SteamGridDB](https://www.steamgriddb.com/) (optional key, set in the web UI or by flag), by Steam app id or by name, cached and fetched in the background; Steam CDN artwork otherwise.
+- **Metadata for games that do not come from Steam** (games added by hand, emulators): description, developers, publishers, release date, rating, screenshots, videos, genres as categories and game modes as tags, from the Steam store (no key, exact name or `steam_appid`) and [IGDB](https://www.igdb.com/) (free Twitch credentials, every platform). See [Artwork and metadata](#artwork-and-metadata).
 - Installed Steam games from `libraryfolders.vdf` and `appmanifest_*.acf` (all library folders).
 - Owned games from the Steam Web API (`GetOwnedGames`) when a key is configured, otherwise from local files (`localconfig.vdf` of the last login, installed manifests, names and types from the binary `appcache/appinfo.vdf`).
 - Install / uninstall through `steam://install/<appid>` and `steam://uninstall/<appid>`.
@@ -56,9 +67,30 @@ Copy the binary and start it as the Steam user, for example from a steam-headles
 sunlight --launcher exec        # runs `steam steam://...`, the client forwards it to the running instance
 ```
 
+On a desktop, install it as a service of your user: `sunlight service install --launcher exec` (see [Running as a service](#running-as-a-service)).
+
+In a steam-headless container that runs systemd (the current images do), the same command works from the Steam user's shell inside the container: the binary goes to the persistent home (`~/.local/bin/sunlight`), the unit to `~/.config/systemd/user/`, and Sunshine's `Sunlight` app runs `~/.local/bin/sunlight launch`. Emulators installed in that home (for example `~/Applications/Lichii.AppImage`) are found by their provider types.
+
 ### Windows
 
-Run `sunlight-windows-amd64.exe` as the user logged in to Steam. The Steam root comes from `HKCU\Software\Valve\Steam\SteamPath`, and commands go through `steam.exe` (`HKCU\...\SteamExe`). To start it at logon, create a scheduled task "At log on" for that user. The binary also supports running as a Windows service, but a service runs in session 0 under another account where the user's registry hive and Steam client are out of reach, so the scheduled task is the recommended setup for now.
+Run `sunlight-windows-amd64.exe` as the user logged in to Steam. The Steam root comes from `HKCU\Software\Valve\Steam\SteamPath`, and commands go through `steam.exe` (`HKCU\...\SteamExe`). To start it at logon, run `sunlight.exe service install` once from that user's terminal (see [Running as a service](#running-as-a-service)). A real Windows service is not used: it runs in session 0 under another account, where the user's registry hive and Steam client are out of reach.
+
+## Running as a service
+
+Sunlight must run as the Steam user (it reads the user's library, registry and client), so it installs as a service **of that user**:
+
+```sh
+sunlight service install [--print] [serve flags...]   # install, start now and at every logon
+sunlight service status
+sunlight service uninstall
+```
+
+The serve flags given to `install` are checked, then stored in the service command. `--print` shows what would be installed and changes nothing.
+
+- **Linux:** a systemd user unit, `~/.config/systemd/user/sunlight.service`, enabled and started with `systemctl --user`. It also reads `~/.config/sunlight/sunlight.env` (`SUNLIGHT_*=...` lines), a better place for API keys than the command line. It restarts on failure; logs go to the journal (`journalctl --user -u sunlight -f`). A user unit only runs while the user is logged in: run `loginctl enable-linger $USER` to start it at boot.
+- **Windows:** a scheduled task `Sunlight`, run at logon as the current user with limited rights (`schtasks /SC ONLOGON /RL LIMITED`), and started right away. The task runs `sunlight.exe serve --hide-console ...`: the console window closes and logs go to `<data-dir>\sunlight.log` (rotated at 10 MB). The task command line is limited to 261 characters: put long settings in environment variables instead of flags.
+- **Docker:** not needed, the compose file uses `restart: unless-stopped`.
+
 
 ## Configuration
 
@@ -67,14 +99,15 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--listen` | `:47900` | HTTPS address (clear of Sunshine's 47984-48010). |
-| `--data-dir` | user config dir + `/sunlight` (`/data` in Docker) | Certificate, `state.json` (server id, paired clients, hashed tokens), `admin.json`. |
+| `--data-dir` | user config dir + `/sunlight` (`/data` in Docker) | Certificate, `state.json` (server id, paired clients, hashed tokens), `admin.json`, `web.json` (hashed web UI password), `mcp.json` (hashed MCP tokens), `settings.json` (service keys set in the web UI, mode 0600), `providers/` (custom provider definitions), `cache/`. |
 | `--name` | host name | Name shown in Moonshine and mDNS. |
 | `--steam-root` | auto | Steam root (the folder containing `steamapps`). |
 | `--steam-api-key` / `--steam-api-key-file` | | Steam Web API key ([get one](https://steamcommunity.com/dev/apikey)). Enables the complete owned list. |
 | `--steam-id` | last login | SteamID64 used with the Web API and to pick the local user. |
 | `--path-map` | | `FROM=TO[,FROM=TO]` prefixes to translate library paths. |
 | `--launcher` | `auto` | `auto`, `exec`, `pipe` or `agent`. |
-| `--steam-cmd` | `steam` / `steam.exe` | Client command for `exec`. |
+| `--steam-cmd` | `steam` / `steam.exe` | Client command for `exec`, and in launch plans (as seen where Sunshine runs). |
+| `--steam-launch-args` | | Arguments added to every Steam launch (`steam -applaunch <appid> <args>`). Placeholders `{width}`, `{height}`, `{fps}`, `{hdr}` (0/1), `{resolution}` (`WxH`), `{appid}` from the stream; a `-flag {value}` pair is dropped when the value is unknown. Game-specific, so rarely useful for every game. |
 | `--agent-socket` | `/run/sunlight/agent.sock` in Docker | Agent socket for `agent` / `auto`. |
 | `--confirm-cmd`, `--confirm-delay` | none, 3s | Shell command run after an install/uninstall URI, to accept the client dialog (see below). Gets `SUNLIGHT_STEAM_URI`, `SUNLIGHT_ACTION`, `SUNLIGHT_APPID`. With the agent, set it on the agent side. |
 | `--allow-cidr` | | Extra networks allowed besides the LAN, for example `100.64.0.0/10` for Tailscale. |
@@ -82,8 +115,159 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--mdns` | `true` | Advertise `_moonshine._tcp`. |
 | `--sunshine-state` | auto | `sunshine_state.json`, to publish Sunshine's unique id. |
 | `--export-binary` | | Copy the executable to this path at startup. |
+| `--control-socket` | `<data-dir>/control.sock` (`/run/sunlight/control.sock` in Docker) | Unix socket where `sunlight launch` and `sunlight stop` reach the server. |
+| `--sunshine-app` | `Sunlight` | Name of the generic Sunshine app, returned by the launch endpoint. |
+| `--steamgriddb-api-key` / `--steamgriddb-api-key-file` | | [SteamGridDB API key](https://www.steamgriddb.com/profile/preferences/api). Enables SteamGridDB artwork for every provider. Can also be set in the web UI (**Settings › Artwork and metadata**); a flag or environment value wins and cannot be changed there. |
+| `--igdb-client-id`, `--igdb-client-secret` / `--igdb-client-secret-file` | | Twitch application credentials for IGDB metadata. Can also be set in the web UI. |
+| `--artwork-prefer` | `steamgriddb` | When both exist, which artwork wins: `steamgriddb` or `provider` (Steam CDN). The other one fills the gaps. |
+| `--language` | `en` | Default language of game descriptions, and the language of categories and tags. Clients pick another description language with `?lang=` or `Accept-Language`. |
+| `--web` | `true` | Serve the web UI on the same address. |
+| `--web-password` / `--web-password-file` | generated | Web UI password (at least 8 characters). Without it, a random one is generated on the first start and logged once; it is then kept hashed in `web.json`. |
+| `--hide-console` | `false` | Windows: close the console window (the logon task uses it). |
+| `--mcp` | `true` | Serve the MCP endpoint (`/mcp`, with tokens from the web UI) and the local `sunlight mcp` bridge. |
+| `--mcp-listen` | `:47901` | Plain HTTP address of the MCP endpoint (`http://<pc>:47901/mcp`), for MCP clients that refuse the self-signed certificate. Empty disables it. |
+| `--log-file` | `<data-dir>/sunlight.log` with `--hide-console` | Also write the logs to this file (mode 0600, rotated at 10 MB to `.old`). |
 
-`sunlight agent` takes `--agent-socket`, `--steam-cmd`, `--confirm-cmd`, `--confirm-delay`.
+`sunlight mcp` takes `--data-dir` (local mode), or `--url`, `--token` and `--fingerprint` (remote mode). `sunlight agent` takes `--agent-socket`, `--steam-cmd`, `--confirm-cmd`, `--confirm-delay`. `sunlight launch` and `sunlight stop` take `--control-socket`.
+
+Web service responses (Steam store details, 7 days; SteamGridDB artwork, 30 days, 7 days for "not found") are cached in `<data-dir>/cache`.
+
+## Launching games through Sunshine
+
+Moonshine streams with Sunshine, and Sunshine starts a stream by running an app's command. Sunlight games use `sunlight launch` as that command:
+
+- `sunlight launch <provider> <id>` starts that game. It asks the server for the launch plan over the control socket, starts the game, **stays alive while the game runs** (Sunshine ends the stream when the game exits) and, when Sunshine terminates it (the user quits the app), stops the game.
+- `sunlight launch` without arguments starts the game Moonshine queued with `POST /v1/games/{provider}/{id}/launch`. This way one generic Sunshine app named `Sunlight` (`--sunshine-app`) can start any game: Moonshine queues the game, then starts a stream of that app. The request expires after 2 minutes.
+- `sunlight stop [<provider> <id>]` stops the game. Use it as the app's *undo* command: on Windows, Sunshine may kill the runner without letting it clean up. Nothing running is not an error.
+- Sunshine exports `SUNSHINE_CLIENT_WIDTH`, `SUNSHINE_CLIENT_HEIGHT`, `SUNSHINE_CLIENT_FPS`, `SUNSHINE_CLIENT_HDR`, `SUNSHINE_APP_NAME` and others to the command. `sunlight launch` forwards all `SUNSHINE_*` variables to the provider, which can use them in the command line (see `--steam-launch-args`). Process-based games (emulators) also inherit them in their environment.
+
+Add the apps in Sunshine's web UI or in `apps.json` (example: [`deploy/sunshine/apps.json.example`](deploy/sunshine/apps.json.example); keep your existing entries):
+
+```json
+{
+  "name": "Sunlight",
+  "cmd": "/run/sunlight/sunlight launch",
+  "prep-cmd": [{ "do": "", "undo": "/run/sunlight/sunlight stop" }],
+  "auto-detach": "false",
+  "exit-timeout": "15"
+}
+```
+
+`/run/sunlight/sunlight` is the binary the sidecar exports into the volume shared with steam-headless, and `/run/sunlight/control.sock` the control socket it creates there (the CLI finds it on its own). On Windows, use the path of `sunlight.exe`; the socket is `%AppData%\sunlight\control.sock`, so run Sunshine's commands as the same user as the server. `auto-detach: false` keeps Sunshine from treating a quick exit as a detached launcher. `exit-timeout` gives the runner time to stop the game (it waits 10 s after the polite request before killing).
+
+How a Steam game is followed: `steam steam://rungameid/<appid>` returns at once, so the runner waits (up to 3 minutes) for the game processes. On Linux these are Steam's `reaper SteamLaunch AppId=<appid>` and its descendants, plus any process with `SteamAppId=<appid>` in its environment; on Windows, the registry value `HKCU\Software\Valve\Steam\Apps\<appid>\Running` and the processes whose executable is in the install folder. If the game is already running, the runner attaches to it. Stopping sends SIGTERM (Windows: `taskkill`, which closes the windows), then kills after 10 s. Whether a game starts fullscreen is the game's own setting; Steam has no generic switch.
+
+If the runner dies without reporting (killed), the session stays as `orphaned`: `sunlight stop` run where the game runs stops it, and the API can stop it when the server itself runs next to the game (Windows).
+
+## Providers
+
+A provider implements `provider.Provider` (`internal/provider`): an id used in URLs, a display name, `Games` and `Game`. Optional capabilities are interfaces:
+
+| Interface | Capability | Steam |
+| --- | --- | --- |
+| `Launcher` (`LaunchPlan`) | launch and stop | `steam steam://rungameid/<appid>`, followed through Steam's processes |
+| `Installer` | install, uninstall, downloads, libraries | `steam://install` / `steam://uninstall`, appmanifest tracking |
+| `MetadataSource` (`Details`) | description, genres, media... | Steam store `appdetails` |
+| `Runner` | background job | download tracker |
+
+Every game carries `categories` and `tags` (see below), so clients and the web UI can filter any provider the same way.
+
+Providers do not run games themselves: `LaunchPlan` returns a command, extra environment, and how to follow the game (`process`: the command is the game, as for an emulator; `steam`: the game is handed to Steam). The plan runs wherever Sunshine runs `sunlight launch`, which is not the server's container in the sidecar setup. A game can carry a `steam_appid` (exact SteamGridDB match) and a `platform` (for emulators). Artwork from SteamGridDB is added by the registry for every provider, so a new provider gets it for free.
+
+### Categories and tags
+
+- **Categories** say what a game is. For Steam: the store genres (Action, RPG, Indie...).
+- **Tags** say what it offers, or how you sorted it. For Steam: the store features (Single-player, Full controller support, Remote Play...) and the user's **Steam collections**, with `Favorites` and `Hidden` for the two built-in ones. Collections come from `userdata/<id>/config/cloudstorage/cloud-storage-namespace-1.json` (current client), or from the `tags` of `sharedconfig.vdf` (older clients). Dynamic collections (saved filters) are skipped. The file is read again when it changes.
+
+The store data arrives in the background: at startup, and when games appear, Sunlight fetches the store details of games it does not know yet, one every 1.5 s, installed games first (it pauses 5 minutes when the store rate-limits). Each game that gains categories or tags sends a `metadata.updated` event. Labels are in the `--language` language and are cached with the descriptions (7 days).
+
+`GET /v1/games?category=RPG&tag=Favorites` filters (every value must match, case-insensitive, repeatable), and `GET /v1/categories` returns the counts for the games that match the same filters.
+
+## Manual games and custom providers
+
+Besides the built-in Steam provider, providers can be **declared** in JSON files, `<data-dir>/providers/<id>.json`. The web UI (**Providers**, **+ Add game**), the API and the MCP tools write them; editing the files by hand works too (restart, or save from the UI, to reload them). A file that cannot be used is kept and reported with its error.
+
+**Manual games** live in the `custom` provider ("Custom games"): a name and the command that starts the game. From a game page, **Edit** changes it and **Remove** deletes it.
+
+```json
+{
+  "id": "custom", "name": "Custom games",
+  "games": [
+    {"name": "Celeste", "command": "/opt/celeste/Celeste", "shell": false,
+     "categories": ["Platformer"], "tags": ["Indie"],
+     "artwork": {"portrait": "/home/me/covers/celeste.png"}}
+  ]
+}
+```
+
+**A provider for an emulator** scans folders and starts each file with a command template:
+
+```json
+{
+  "id": "pcsx2", "name": "PlayStation 2",
+  "executable": "/usr/bin/pcsx2-qt",
+  "command": "{exe} -fullscreen -batch -- {path}",
+  "platform": "ps2",
+  "scan": [{"path": "/mnt/roms/ps2", "label": "PS2", "extensions": [".iso", ".chd"], "clean_names": true}],
+  "hidden": ["some-demo"]
+}
+```
+
+- **Command placeholders:** `{exe}` (the `executable`), `{path}` (the game file), `{file}`, `{stem}`, `{dir}`, `{name}`, `{id}`, `{platform}`, and the stream values `{width}`, `{height}`, `{fps}`, `{hdr}` (0/1), `{resolution}`, `{app_name}`. Without a shell, the command is split into arguments (quotes respected) and never goes through a shell; an argument whose placeholder is unknown is dropped with the `-flag` before it. With `"shell": true` it runs with `sh -c` (`cmd /C` on Windows), values shell-quoted.
+- **Fields:** `id`, `name`, `type`, `description`, `disabled`, `executable`, `command`, `shell`, `working_dir`, `env`, `platform`, `categories`, `tags`, `scan`, `games`, `hidden`, `steam_shortcut_art`. A scan root has `path` (absolute), `label` (added as a category), `platform`, `categories`, `tags`, `extensions`, `recursive` (default true), `exclude` (regular expression), `skip_updates` (Switch updates and DLC), `clean_names` (drop `(USA)`, `[v0]`...). An entry in `games` has `id`, `name`, `path`, `command`, `shell`, `working_dir`, `env`, `platform`, `categories`, `tags`, `description`, `developers`, `publishers`, `release_date`, `steam_appid`, `igdb_id`, `artwork`; **an entry with the id of a scanned game overrides it** (that is what **Edit** on a scanned game writes), and **Hide** adds the id to `hidden`.
+- **Artwork:** URLs, or absolute paths of local images, served by the API at `/v1/games/{provider}/{id}/artwork/{kind}` (image files only). With `steam_shortcut_art` (default for typed providers), the artwork that Steam ROM Manager gave to a Steam shortcut pointing at the same file is used. SteamGridDB fills the rest by name (or `steam_appid`). Local artwork always wins over SteamGridDB.
+- **Launch and stop:** the game is the command's process. It runs in its own process group, so **Stop** (or the end of the stream) stops the emulator and its children.
+- **Preview** (`POST /v1/manage/providers/preview`, the **Preview** button, the `preview_provider` tool) runs a definition without saving it: the games found, warnings (missing executable, unreadable folder) and the commands of the first games.
+
+### Artwork and metadata
+
+Set the keys in **Settings › Artwork and metadata** (or with flags). They are checked against the service before they are saved, apply at once (no restart), and stay on the PC.
+
+- **SteamGridDB** gives covers, backgrounds, logos and icons to every game, by Steam app id or by name. Key: log in on steamgriddb.com, Preferences › API.
+- **IGDB** gives the details of games of any platform. Credentials: in the [Twitch developer console](https://dev.twitch.tv/console/apps/create), register an application (any name, OAuth redirect `http://localhost`, category Application Integration, client type Confidential), copy the Client ID and generate a secret.
+- **Steam store**, without a key, for games whose name is exactly a Steam game's (or whose entry has `steam_appid`): description in the client's language, developers, publishers, release date, Metacritic, screenshots, trailers.
+
+Games of custom providers (and of any provider without its own metadata) are completed in the background, like artwork, cached 30 days (7 days for "not found"), and a `metadata.updated` event is sent when a game gains something. Sources are merged field by field: values typed in the entry first, then the Steam store, then IGDB. Genres become **categories** and game modes (Solo, Multijoueur, Coopération...) **tags**, translated to the `--language` language so they merge with the Steam labels; the source artwork (IGDB cover, Steam CDN) is used only where SteamGridDB has nothing. Names are matched strictly (same words, ignoring case, accents and punctuation; a missing word is tolerated only for long titles, never a number): when a game is not found or the wrong one is, set `igdb_id` (shown on its igdb.com page) or `steam_appid` in the game form. Games of the Steam provider keep the store details only.
+
+### Lichii
+
+`"type": "lichii"` is a provider type for Lichii (an Eden fork for Nintendo Switch and Switch 2). When `~/Applications/Lichii*.AppImage` (or `lichii` in `~/.local/bin` or `PATH`) exists and no Lichii provider is saved, a `lichii` provider is detected and listed with its defaults:
+
+- executable: the newest AppImage; command: `{exe} -f -g {path}` (fullscreen);
+- folders: the game directories of `~/.config/lichii/qt-config.ini`, labelled `Switch` or `Switch 2` (a path containing `switch2`);
+- extensions `.nsp .xci .nsz .xcz .nup .nx`, updates and DLC skipped, names cleaned, Steam ROM Manager artwork;
+- play time from `~/.local/share/lichii/play_time/playtime.bin`, by the title id in the file name (`[0100...]`);
+- status (System page): version from the logs, keys present, folders and warnings.
+
+Saving the definition keeps only what you set; every field you leave out keeps its default. For example, to add a game outside the folders and list only two folders:
+
+```json
+{"id": "lichii", "name": "Lichii", "type": "lichii",
+ "scan": [{"path": "/mnt/roms/switch", "label": "Switch"}, {"path": "/mnt/roms/switch2", "label": "Switch 2"}],
+ "games": [{"name": "Zelda: Ocarina of Time", "command": "/home/me/.local/bin/longshot-launch"}]}
+```
+
+## AI assistants (MCP)
+
+Sunlight is an [MCP](https://modelcontextprotocol.io/) server. An assistant can check the status, list, start and stop games, install them, add games by hand, write, preview and save custom providers, browse folders for ROMs, and read the logs. Tools: `get_status`, `list_games`, `get_game`, `launch_game`, `stop_game`, `list_sessions`, `install_game`, `uninstall_game`, `list_providers`, `get_provider`, `provider_format` (the full definition reference, with examples), `preview_provider`, `save_provider`, `delete_provider`, `save_game`, `delete_game`, `list_files`, `read_logs`, `get_settings`, `set_service_keys` (SteamGridDB and IGDB keys the user gives).
+
+- **On the PC, or over SSH** (no token: it uses the local admin API through `admin.json`):
+  ```sh
+  claude mcp add sunlight -- sunlight mcp
+  claude mcp add sunlight -- ssh user@pc sunlight mcp
+  ```
+- **Over HTTP, from any machine of the LAN** (Streamable HTTP, the way most MCP clients connect): create a token in **Settings › AI assistants** (shown once, with ready-to-paste commands), then:
+  ```sh
+  claude mcp add --transport http sunlight http://pc:47901/mcp --header "Authorization: Bearer slmcp_..."
+  ```
+  Other clients: `{"mcpServers": {"sunlight": {"type": "http", "url": "http://pc:47901/mcp", "headers": {"Authorization": "Bearer slmcp_..."}}}}`. The endpoint is a separate plain HTTP listener (`--mcp-listen`, default `:47901`) because MCP clients refuse the self-signed certificate of the main port. It accepts only MCP tokens, applies the LAN filter, and refuses browser requests from another origin; the token is not encrypted on the network, so keep it to a trusted LAN (or set `--mcp-listen ""` and use an encrypted option below).
+- **Encrypted, from another machine:** the binary as a bridge that checks the certificate fingerprint:
+  ```sh
+  claude mcp add sunlight -- sunlight mcp --url https://pc:47900 --token slmcp_... --fingerprint <sha256>
+  ```
+  or `POST https://pc:47900/mcp` with the bearer token for clients that accept the self-signed certificate. The admin listener serves the same at `POST /v1/admin/mcp`.
+
+Security: an MCP token gives full control of Sunlight, like the web password, and a provider runs its commands on the PC as the Steam user. Only give tokens to assistants you trust, and revoke them from Settings. Tokens are stored as SHA-256 hashes; `/mcp` accepts only MCP tokens (or, on the HTTPS port, a web session), never device tokens, and is behind the same LAN filter on both ports.
 
 ## Pairing
 
@@ -100,51 +284,121 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 
 | Method & path | Auth | Description |
 | --- | --- | --- |
-| `GET /v1/info` | none | Name, server id, version, API version, stores, certificate fingerprint, Sunshine id, `paired` (true if the sent token is valid). |
+| `GET /v1/info` | none | Name, server id, version, API version, provider ids, certificate fingerprint, Sunshine id, `paired` (true if the sent token is valid). |
 | `POST /v1/pair` | none | Start pairing (`202`). |
 | `GET /v1/pair/{id}` | none | `pending`, or `approved` with the token (once). |
-| `GET /v1/games` | token | `{"games": [...]}`. Query: `store=steam`, `installed=true\|false`, `refresh=true` (re-query owned games, rescan). |
-| `GET /v1/games/{store}/{id}` | token | One game. |
-| `POST /v1/games/{store}/{id}/install` | token | `202` with a download. `409 already_installed`, `503 store_unavailable` when the client cannot be reached. Idempotent while pending. |
-| `POST /v1/games/{store}/{id}/uninstall` | token | `202`. `409 not_installed` / `busy`. |
+| `GET /v1/providers` | token | `{"providers": [{"id", "name", "capabilities": {"launch", "stop", "install", "metadata", "artwork", "edit"}}]}`. `edit`: games can be added and changed through `/v1/manage/providers`. |
+| `GET /v1/games` | token | `{"games": [...]}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
+| `GET /v1/categories` | token | `{"categories": [{"name", "count"}], "tags": [...]}` for the games matching the same query as `/v1/games`, most used first. |
+| `GET /v1/games/{provider}/{id}` | token | One game with `details` (metadata) and resolved artwork. Query: `lang=fr` (else `Accept-Language`, else `--language`), `details=false`. |
+| `POST /v1/games/{provider}/{id}/install` | token | `202` with a download. `409 already_installed`, `503 provider_unavailable` when the client cannot be reached. Idempotent while pending. |
+| `POST /v1/games/{provider}/{id}/uninstall` | token | `202`. `409 not_installed` / `busy`. |
+| `POST /v1/games/{provider}/{id}/launch` | token | `202` `{"pending": {...}, "sunshine_app": "Sunlight"}`: queues the game for `sunlight launch`; then start a stream of that Sunshine app. `409 not_installed` / `busy`. |
+| `POST /v1/games/{provider}/{id}/stop` | token | `200` `{"stopped": n}`. `409 not_running`. |
+| `GET /v1/sessions` | token | `{"sessions": [...], "pending": {...}}`: games started by `sunlight launch` and the queued launch. |
 | `GET /v1/downloads` | token | `{"downloads": [...]}`: requested, queued, downloading, paused, uninstalling. |
 | `GET /v1/events` | token | Server-Sent Events, see below. |
-| `GET /v1/system` | token | Version, platform, uptime, libraries with free/total bytes, Steam status (root, launcher, owned source and count, user). |
+| `GET /v1/games/{provider}/{id}/artwork/{kind}` | token | Local artwork of a custom game (`portrait`, `hero`, `logo`, `header`, `icon`); games carry this URL instead of the file path. |
+| `GET /v1/system` | token | Version, platform, uptime, libraries with free/total bytes, per-provider status (`providers.steam`: root, launcher, owned source and count, user). |
+
+A provider without a capability answers `501 not_supported`; an unknown provider `404 unknown_provider`.
+
+Every `token` endpoint also accepts a web UI session (cookie). The web UI uses these extra endpoints, which accept only a web session, never a bearer token:
+
+| Method & path | Description |
+| --- | --- |
+| `POST /v1/web/login` | `{"password"}` sets the session cookie and returns `{"csrf", ...}`. No auth. `401 bad_password`, `429 too_many_requests` while locked, `503 no_password`. |
+| `POST /v1/web/logout` | Ends the session. |
+| `GET /v1/web/session` | The current session (`csrf`, address, creation time), `401` without one. |
+| `POST /v1/web/password` | `{"current", "new"}`: changes the password and ends every session. |
+| `GET /v1/manage/pairings` | Pending pairing requests. |
+| `POST /v1/manage/pairings/approve` | `{"pin", "id"}`: approves a request, like `sunlight pair approve`. |
+| `POST /v1/manage/pairings/{id}/deny` | Rejects a request. |
+| `GET /v1/manage/clients`, `DELETE /v1/manage/clients/{id}` | Lists and revokes paired devices. |
+| `GET /v1/manage/logs` | `{"lines": [...]}`: the last log lines kept in memory. |
+| `GET /v1/manage/settings` | The running configuration, secrets redacted. |
+| `GET /v1/manage/providers` | `{"definitions": [{"definition", "effective", "saved", "games", "warnings", "error"}], "types": [...]}`. `effective` has the type defaults applied. |
+| `GET\|PUT\|DELETE /v1/manage/providers/{id}` | Read, save (the body is the definition; `400` with the reason when invalid, `409` for a built-in id) or delete a definition. |
+| `POST /v1/manage/providers/preview` | Run a definition without saving it: `{"games", "warnings", "commands", "effective"}`. |
+| `POST /v1/manage/providers/{id}/games` | Add a game entry (`id` from the name when missing). |
+| `GET\|PUT\|DELETE /v1/manage/providers/{id}/games/{game}` | Read or save a game entry (an override for a scanned game); delete removes the entry, and hides a scanned game. |
+| `GET\|PUT /v1/manage/services` | Which service keys are set (`{"steamgriddb_api_key": {"set", "source", "hint"}, "igdb_client_id": ..., "igdb_client_secret": ...}`, secrets shown as their last 4 characters); `PUT` with any of those fields (a string, `""` removes) checks and saves them. `400` with the service's answer when rejected, `409` for a value set by flag. |
+| `GET\|POST /v1/manage/mcp-tokens`, `DELETE /v1/manage/mcp-tokens/{id}` | List, create (`{"name"}`: returns the secret once and the certificate fingerprint) and revoke MCP tokens. |
 
 A game:
 
 ```json
 {
-  "store": "steam", "id": "1145360", "name": "Hades",
-  "installed": false, "owned": true, "state": "downloading",
+  "provider": "steam", "id": "1145360", "name": "Hades", "steam_appid": 1145360,
+  "installed": false, "owned": true, "state": "downloading", "running": false,
   "size_on_disk": 2147483648, "install_dir": "/mnt/games/SteamLibrary/steamapps/common/Hades",
   "library": "/mnt/games/SteamLibrary", "build_id": "16012345",
   "last_played": "2024-11-26T05:46:40Z", "playtime_minutes": 1234,
+  "categories": ["Action", "Indie", "RPG"], "tags": ["Single-player", "Full controller support", "Favorites"],
   "artwork": {
     "portrait": "https://cdn.cloudflare.steamstatic.com/steam/apps/1145360/library_600x900.jpg",
-    "hero": ".../library_hero.jpg", "logo": ".../logo.png", "header": ".../header.jpg"
+    "hero": ".../library_hero.jpg", "logo": ".../logo.png", "header": ".../header.jpg", "icon": "..."
   },
   "progress": {"bytes_downloaded": 5617283945, "bytes_total": 11234567890, "percent": 50,
                "speed_bps": 31457280, "eta_seconds": 178}
 }
 ```
 
+`GET /v1/games/{provider}/{id}` adds:
+
+```json
+"details": {
+  "short_description": "...", "description": "plain text", "description_html": "...",
+  "developers": ["Supergiant Games"], "publishers": ["Supergiant Games"],
+  "genres": ["Action", "Indie", "RPG"], "features": ["Single-player", "Full controller support"],
+  "release_date": "17 Sep, 2020", "website": "...", "required_age": 0, "controller_support": "full",
+  "platforms": ["windows", "mac"], "metacritic": {"score": 93, "url": "..."},
+  "screenshots": [{"thumbnail": "...", "full": "..."}], "movies": [{"name": "...", "thumbnail": "...", "mp4": "...", "hls": "..."}],
+  "source": "steam-store", "language": "fr", "fetched_at": "2026-11-28T10:00:00Z"
+}
+```
+
+A session:
+
+```json
+{"id": "40a478e645e7bc6f", "provider": "steam", "game_id": "570", "name": "Dota 2",
+ "state": "running", "pid": 2037, "started_at": "...",
+ "stream": {"app_name": "Sunlight", "width": 2560, "height": 1440, "fps": 120, "hdr": true}}
+```
+
+Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`.
+
 States: `not_installed`, `install_requested` (URI sent, Steam has not written a manifest yet), `queued`, `downloading`, `paused`, `update_required`, `uninstalling`, `installed`.
 
-Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`):
+Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game references use `provider` (it was `store` before API version 2):
 
 | Type | Data |
 | --- | --- |
-| `snapshot` | First event of every connection: `{"downloads": [...]}`. |
+| `snapshot` | First event of every connection: `{"downloads": [...], "sessions": [...]}`. |
 | `install.requested` | Download. |
 | `install.attention` | Download with a `hint`: no reaction from Steam 30 s after the request, the client probably shows a dialog. |
-| `download.state` | `{store, id, name, from, to}`. |
+| `download.state` | `{provider, id, name, from, to}`. |
 | `download.progress` | Download (sent when the byte counters move). |
-| `install.finished`, `uninstall.requested`, `uninstall.finished` | `{store, id, name}`. |
+| `install.finished`, `uninstall.requested`, `uninstall.finished` | `{provider, id, name}`. |
 | `install.expired` | Request without a reaction after 15 minutes. |
 | `library.changed` | none: refetch `/v1/games`. |
+| `artwork.updated` | `{provider, id, name, artwork}`: SteamGridDB artwork found; refetch the game. |
+| `metadata.updated` | `{provider, id}`: categories or tags of a game changed; refetch it (or `/v1/games`). |
+| `pairing.requested` | `{id, name, expires_at}`: a device asks to pair (the web UI shows it). |
+| `game.launch_requested` | Pending launch. |
+| `game.starting`, `game.started`, `game.stopping`, `game.stopped` | Session. |
 
 A `: ping` comment is sent every 15 s.
+
+## Web UI
+
+Open `https://<pc>:47900/` from the LAN (the same network filter as the API applies). The browser warns about the self-signed certificate; compare the fingerprint shown in the logs, or in **System**, before accepting it.
+
+- **Password.** A single admin password. Set it with `--web-password` (or `SUNLIGHT_WEB_PASSWORD_FILE` in Docker); otherwise one is generated on the first start and printed once in the logs. Change it from **Settings**, or on the PC with `sunlight web reset-password` (prints a new random one) or `echo 'new password' | sunlight web set-password`. Both end every web session.
+- **Pages.** Library (search, provider and install filters, category and tag chips, covers with state and progress, **+ Add game**), game page (artwork, description, screenshots, trailer or videos, rating, source link, categories, tags, and the Launch / Stop / Install / Uninstall / Edit / Remove or Hide actions the provider supports), Providers (custom definitions with their games and warnings, JSON editor with preview), Activity (sessions, queued launch, downloads), Devices (approve a pairing with the PIN shown on the device, reject, revoke), System, Logs, Settings (configuration, password, SteamGridDB and IGDB keys, MCP tokens). Live updates come from the event stream.
+- **Launch** queues the game and waits for a Sunshine stream of the `Sunlight` app, as Moonshine's launch does: start the stream from a Moonlight / Moonshine client.
+
+Security: the password is stored as PBKDF2-SHA256 (600,000 iterations). A login sets a random session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`) that expires after 7 days without use; requests that change something must also send the session's CSRF token in `X-Sunlight-CSRF`. Five wrong passwords within 10 minutes lock the login for 10 minutes. Pages are served with a strict Content Security Policy (no inline script, no third-party script) and `frame-ancestors 'none'`. The UI is plain HTML, CSS and JavaScript embedded in the binary, with no build step.
 
 ## How installs work, and the open questions
 
@@ -162,15 +416,31 @@ A `: ping` comment is sent every 15 s.
 - mDNS visibility from an iPhone with host networking (could not be checked from the dev machine).
 - Windows: registry detection, `steam.exe steam://...`, disk space on several drives.
 - Artwork URLs for recent games, which may only exist under the newer `store_item_assets` paths.
+- Launching: the steam-headless Sunshine runs `/run/sunlight/sunlight launch` as the `default` user and reaches `/run/sunlight/control.sock`; `steam steam://rungameid/<appid>` and `steam -applaunch <appid> <args>` reach the running client; current Steam still starts games under `reaper SteamLaunch AppId=<appid>`; the time Proton games take to appear (3 minute limit).
+- Sunshine: SIGTERM to the runner when the user quits the app, `exit-timeout`, and the undo command after a natural exit.
+- Steam collections: the current format of `cloud-storage-namespace-1.json` (tested on samples), and how fast the client writes it after a change.
+- Windows: the logon task (`schtasks`), the console closing with `--hide-console` and logs in `sunlight.log`; systemd user unit and linger on a desktop Linux.
+- Web UI: on a phone and through the self-signed certificate warning of each browser.
+- Windows: the `Apps\<appid>\Running` registry value, games whose executable lives outside the install folder, `taskkill` closing games cleanly, AF_UNIX control socket between Sunshine and the server.
 
 ## Layout
 
 ```
-cmd/sunlight          CLI: serve, agent, pair, clients
+cmd/sunlight          CLI: serve, agent, launch, stop, service, web, mcp, pair, clients
 internal/vdf          text and binary KeyValues parsers
-internal/steam        libraries, manifests, owned games, appinfo, launchers, tracker, store
-internal/catalog      store-agnostic model and Store interface (GOG/Epic later)
-internal/api          HTTP handlers, SSE, LAN filter, admin API
+internal/provider     Provider interface, capabilities, model, registry, launch plans, Sunshine env, filters and facets
+internal/steam        Steam provider: libraries, manifests, owned games, appinfo, launchers, tracker, launch plans, store metadata, categories and tags
+internal/custom       declarative providers: definitions, folder scan, manual games, Steam shortcut artwork, manager
+internal/lichii       Lichii provider type: detection, defaults, play time, status
+internal/mcp          MCP server (JSON-RPC, Streamable HTTP) and its tools
+internal/session      launch/stop: session manager, control socket, runner, process finders
+internal/artwork      SteamGridDB client and cached resolver
+internal/metadata     metadata for non-Steam games: Steam store and IGDB sources, strict name matching, cached resolver
+internal/settings     service keys editable from the web UI (settings.json)
+internal/cache        JSON file cache for web services
+internal/api          HTTP handlers, SSE, LAN filter, admin API, web UI endpoints
+internal/web          web UI password and sessions, MCP tokens, embedded static UI (static/)
+internal/logbuf       in-memory log ring for the Logs page
 internal/auth         pairing and tokens
 internal/tlscert      self-signed certificate
 internal/agent        sidecar <-> agent protocol
@@ -178,5 +448,5 @@ internal/mdns         _moonshine._tcp advertisement
 internal/events       pub/sub for SSE
 internal/service      signals / Windows service
 internal/sysinfo      disk usage
-deploy/               docker-compose example, steam-headless init script
+deploy/               docker-compose example, steam-headless init script, Sunshine apps example
 ```
