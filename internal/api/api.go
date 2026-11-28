@@ -42,7 +42,8 @@ type Info struct {
 type Sessions interface {
 	Sessions() []session.Session
 	PendingLaunch() (session.Pending, bool)
-	RequestLaunch(ctx context.Context, providerID, id, client string) (session.Pending, error)
+	RequestLaunchFor(ctx context.Context, providerID, id, client string, ttl time.Duration) (session.Pending, error)
+	CancelLaunch(providerID, id string) (session.Pending, bool)
 	StopGame(ctx context.Context, providerID, id string) (int, error)
 }
 
@@ -122,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/games/{provider}/{id}/resume", s.authed(s.handleResume))
 	mux.Handle("POST /v1/games/{provider}/{id}/update", s.authed(s.handleUpdate))
 	mux.Handle("POST /v1/games/{provider}/{id}/launch", s.authed(s.handleLaunch))
+	mux.Handle("DELETE /v1/games/{provider}/{id}/launch", s.authed(s.handleCancelLaunch))
 	mux.Handle("POST /v1/games/{provider}/{id}/stop", s.authed(s.handleStop))
 	mux.Handle("GET /v1/sessions", s.authed(s.handleSessions))
 	mux.Handle("GET /v1/activity", s.authed(s.handleActivity))
@@ -441,6 +443,7 @@ var Features = []string{
 	"release_date_iso", // details.release_date_iso and details.release_year
 	"activity",         // play history: game.activity, GET /v1/activity, activity.updated, /v1/games sort, limit, played, state
 	"libraries",        // GET /v1/libraries, libraries used_bytes and disk_id
+	"launch_options",   // launch {"timeout_seconds"}, "running" in the launch answer, DELETE .../launch, game.launch_cancelled
 	"marks",            // favorite and hidden: game.favorite, game.hidden, POST|DELETE .../favorite and .../hidden, marks.updated, /v1/games favorite and hidden filters
 }
 
@@ -837,16 +840,53 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, id := r.PathValue("provider"), r.PathValue("id")
+	// Optional body: {"timeout_seconds": n}, how long the request waits for
+	// the stream (10 s to 10 min, default 2 min).
+	var body struct {
+		TimeoutSeconds int `json:"timeout_seconds"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeBody(r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+			return
+		}
+	}
 	s.Log.Info("launch requested", "provider", p, "id", id, "client", clientName(r))
-	pending, err := s.Sessions.RequestLaunch(r.Context(), p, id, clientName(r))
+	pending, err := s.Sessions.RequestLaunchFor(r.Context(), p, id, clientName(r), time.Duration(body.TimeoutSeconds)*time.Second)
 	if err != nil {
 		s.providerError(w, err)
 		return
 	}
+	// What already runs: Sunshine resumes a running app instead of starting
+	// a new one, so the client must quit it before streaming the queued game.
+	running := []session.Session{}
+	for _, ss := range s.Sessions.Sessions() {
+		if ss.Provider != p || ss.GameID != id {
+			running = append(running, ss)
+		}
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"pending":      pending,
 		"sunshine_app": s.SunshineApp,
+		"running":      running,
 	})
+}
+
+// handleCancelLaunch drops a queued launch the client gave up on, so a
+// later stream of the Sunlight app does not start it.
+func (s *Server) handleCancelLaunch(w http.ResponseWriter, r *http.Request) {
+	if s.Sessions == nil {
+		writeError(w, http.StatusNotImplemented, "not_supported", "launching is disabled on this server")
+		return
+	}
+	p, id := r.PathValue("provider"), r.PathValue("id")
+	pending, ok := s.Sessions.CancelLaunch(p, id)
+	if !ok {
+		writeError(w, http.StatusConflict, "not_pending", "no queued launch for this game")
+		return
+	}
+	s.Log.Info("launch cancelled", "provider", p, "id", id, "client", clientName(r))
+	writeJSON(w, http.StatusOK, map[string]any{"pending": pending})
 }
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {

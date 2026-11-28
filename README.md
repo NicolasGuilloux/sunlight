@@ -297,7 +297,8 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `POST /v1/games/{provider}/{id}/pause`, `.../resume` | token | `202` with the download. Providers with the `pause` capability only (none today: Steam has no documented command for it), `501 not_supported` otherwise. |
 | `POST /v1/games/{provider}/{id}/update` | token | `202` with the download, for a game in `update_required`. Providers with the `update` capability only (none today), `501 not_supported` otherwise. |
 | `POST /v1/games/{provider}/{id}/uninstall` | token | `202`. `409 not_installed` / `busy`. |
-| `POST /v1/games/{provider}/{id}/launch` | token | `202` `{"pending": {...}, "sunshine_app": "Sunlight"}`: queues the game for `sunlight launch`; then start a stream of that Sunshine app. `409 not_installed` / `busy`. |
+| `POST /v1/games/{provider}/{id}/launch` | token | `202` `{"pending": {...}, "sunshine_app": "Sunlight", "running": [...]}`: queues the game for `sunlight launch`; then start a stream of that Sunshine app. Optional body `{"timeout_seconds": 30}`: how long the request waits for the stream (10 s to 10 min, default 2 min). `running` lists the sessions of other games: Sunshine resumes a running app rather than starting a new one, so quit it first. `409 not_installed` / `busy`. |
+| `DELETE /v1/games/{provider}/{id}/launch` | token | Drops the queued launch of this game (the user gave up), so a later stream of the `Sunlight` app does not start it: `200 {"pending": {...}}`, event `game.launch_cancelled`. `409 not_pending` when no launch of this game is queued. |
 | `POST /v1/games/{provider}/{id}/stop` | token | `200` `{"stopped": n}`. `409 not_running`. |
 | `POST\|DELETE /v1/games/{provider}/{id}/favorite` | token | Marks or unmarks a favorite, for every client of this PC: `200 {"provider", "id", "name", "favorite", "hidden"}`, event `marks.updated`. |
 | `POST\|DELETE /v1/games/{provider}/{id}/hidden` | token | Hides or shows a game, same answer and event. Hidden games stay in `/v1/games` with `"hidden": true`; filter them out with `hidden=false`. |
@@ -319,6 +320,7 @@ A provider without a capability answers `501 not_supported`; an unknown provider
 | `release_date_iso` | `details.release_date_iso` and `details.release_year`. |
 | `activity` | Play history: `activity` on games, `GET /v1/activity`, event `activity.updated`; `/v1/games` `sort`, `limit`, `played`, `state`, and `total`. |
 | `libraries` | `GET /v1/libraries`; `used_bytes` and `disk_id` on libraries (also in `/v1/system`). |
+| `launch_options` | Launch body `{"timeout_seconds"}`, `running` in the launch answer, `DELETE .../launch`, event `game.launch_cancelled`. |
 | `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
@@ -436,6 +438,7 @@ Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game refere
 | `metadata.updated` | `{provider, id}`: categories or tags of a game changed; refetch it (or `/v1/games`). |
 | `pairing.requested` | `{id, name, expires_at}`: a device asks to pair (the web UI shows it). |
 | `game.launch_requested` | Pending launch. |
+| `game.launch_cancelled` | Pending launch dropped by `DELETE .../launch`. |
 | `game.starting`, `game.started`, `game.stopping`, `game.stopped` | Session. |
 | `activity.updated` | `{provider, id, name, activity, session}`: a session that counts (30 s or more, exited or stopped) was added to the play history; `activity` is the game's new summary, `session` the history entry. |
 | `marks.updated` | `{provider, id, name, favorite, hidden}`: a client marked or unmarked a favorite, or hid or showed a game. |

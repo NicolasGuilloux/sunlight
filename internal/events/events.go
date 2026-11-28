@@ -22,6 +22,7 @@ const (
 	MetadataUpdated    = "metadata.updated"      // data: GameRef (categories and tags of a game changed)
 	PairingRequested   = "pairing.requested"     // data: {id, name, expires_at} (approve in the web UI or with sunlight pair approve)
 	LaunchRequested    = "game.launch_requested" // data: session.Pending (waiting for Sunshine to run `sunlight launch`)
+	LaunchCancelled    = "game.launch_cancelled" // data: session.Pending (the client gave up before the stream started)
 	GameStarting       = "game.starting"         // data: session.Session
 	GameStarted        = "game.started"          // data: session.Session
 	GameStopping       = "game.stopping"         // data: session.Session

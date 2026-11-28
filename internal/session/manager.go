@@ -132,6 +132,22 @@ func (m *Manager) Running(providerID, id string) bool {
 	return false
 }
 
+// CancelLaunch drops the queued API launch of a game (any game when
+// providerID is empty). It reports whether one was dropped.
+func (m *Manager) CancelLaunch(providerID, id string) (Pending, bool) {
+	m.init()
+	m.mu.Lock()
+	p := m.pending
+	if p == nil || time.Now().After(p.ExpiresAt) || (providerID != "" && (p.Provider != providerID || p.GameID != id)) {
+		m.mu.Unlock()
+		return Pending{}, false
+	}
+	m.pending = nil
+	m.mu.Unlock()
+	m.Events.Publish(events.LaunchCancelled, *p)
+	return *p, true
+}
+
 // PendingLaunch returns the queued API launch, if any and not expired.
 func (m *Manager) PendingLaunch() (Pending, bool) {
 	m.init()
@@ -148,14 +164,34 @@ func (m *Manager) PendingLaunch() (Pending, bool) {
 // arguments (the generic Sunshine app). The plan is built once now, so an
 // uninstalled or unknown game fails here rather than in the stream.
 func (m *Manager) RequestLaunch(ctx context.Context, providerID, id, client string) (Pending, error) {
+	return m.RequestLaunchFor(ctx, providerID, id, client, 0)
+}
+
+// Bounds of the wait a client can ask for in RequestLaunchFor.
+const (
+	MinPendingTTL = 10 * time.Second
+	MaxPendingTTL = 10 * time.Minute
+)
+
+// RequestLaunchFor is RequestLaunch with how long the request waits for
+// Sunshine (0: PendingTTL), kept between MinPendingTTL and MaxPendingTTL.
+func (m *Manager) RequestLaunchFor(ctx context.Context, providerID, id, client string, ttl time.Duration) (Pending, error) {
 	m.init()
+	switch {
+	case ttl == 0:
+		ttl = m.PendingTTL
+	case ttl < MinPendingTTL:
+		ttl = MinPendingTTL
+	case ttl > MaxPendingTTL:
+		ttl = MaxPendingTTL
+	}
 	plan, err := m.Planner.Plan(ctx, providerID, id, provider.SunshineEnv{})
 	if err != nil {
 		return Pending{}, err
 	}
 	now := time.Now().UTC()
 	p := Pending{Provider: providerID, GameID: id, Name: plan.Name, Client: client,
-		RequestedAt: now, ExpiresAt: now.Add(m.PendingTTL)}
+		RequestedAt: now, ExpiresAt: now.Add(ttl)}
 	m.mu.Lock()
 	m.pending = &p
 	m.mu.Unlock()
