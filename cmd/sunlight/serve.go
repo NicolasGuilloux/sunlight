@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NicolasGuilloux/sunlight/internal/activity"
 	"github.com/NicolasGuilloux/sunlight/internal/api"
 	"github.com/NicolasGuilloux/sunlight/internal/artwork"
 	"github.com/NicolasGuilloux/sunlight/internal/auth"
@@ -24,6 +25,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/events"
 	"github.com/NicolasGuilloux/sunlight/internal/lichii"
 	"github.com/NicolasGuilloux/sunlight/internal/logbuf"
+	"github.com/NicolasGuilloux/sunlight/internal/marks"
 	"github.com/NicolasGuilloux/sunlight/internal/mcp"
 	"github.com/NicolasGuilloux/sunlight/internal/mdns"
 	"github.com/NicolasGuilloux/sunlight/internal/metadata"
@@ -311,6 +313,17 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		},
 	}
 	registry.Sessions = sessions
+	history, err := activity.Open(filepath.Join(cfg.DataDir, "activity.json"))
+	if err != nil {
+		return fmt.Errorf("play history: %w", err)
+	}
+	registry.History = history
+	gameMarks, err := marks.Open(filepath.Join(cfg.DataDir, "marks.json"))
+	if err != nil {
+		return fmt.Errorf("marks: %w", err)
+	}
+	registry.Marks = gameMarks
+	sessions.OnEnd = history.OnEnd(broker, log)
 	ctlLn, err := session.Listen(cfg.ControlSocket)
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err)
@@ -336,6 +349,8 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	srv := &api.Server{
 		Providers:   registry,
 		Sessions:    sessions,
+		History:     history,
+		Marks:       gameMarks,
 		SunshineApp: cfg.SunshineApp,
 		Auth:        authm,
 		Events:      broker,

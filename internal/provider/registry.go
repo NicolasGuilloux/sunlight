@@ -62,6 +62,17 @@ type SessionView interface {
 	Running(provider, id string) bool
 }
 
+// MarkView gives the marks a user set on a game through Sunlight; nil means
+// never set, so the provider's own value stays.
+type MarkView interface {
+	Marks(provider, id string) (favorite, hidden *bool)
+}
+
+// ActivityView gives the play history Sunlight recorded for a game.
+type ActivityView interface {
+	Activity(provider, id string) (Activity, bool)
+}
+
 // ArtworkPreference decides which artwork wins when both the provider and the
 // shared source have one.
 type ArtworkPreference string
@@ -83,8 +94,10 @@ type Registry struct {
 	Artwork         ArtworkSource    // optional
 	Metadata        MetadataEnricher // optional
 	ArtworkPrefer   ArtworkPreference
-	Sessions        SessionView // optional
-	DefaultLanguage string      // for Details, default "en"
+	Sessions        SessionView  // optional
+	History         ActivityView // optional
+	Marks           MarkView     // optional
+	DefaultLanguage string       // for Details, default "en"
 	DetailsTimeout  time.Duration
 	Log             *slog.Logger
 }
@@ -299,6 +312,7 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 	var missing []Game
 	kept := out[:0]
 	for _, g := range out {
+		r.decorate(&g)
 		if !f.Match(g) {
 			continue
 		}
@@ -308,7 +322,6 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 		if a, ok := fallback[[2]string{g.Provider, g.ID}]; ok {
 			g.Artwork = g.Artwork.Merge(a)
 		}
-		r.markRunning(&g)
 		kept = append(kept, g)
 	}
 	out = kept
@@ -349,7 +362,7 @@ func (r *Registry) Game(ctx context.Context, providerID, id string, opts GameOpt
 	if err != nil {
 		return Game{}, err
 	}
-	r.markRunning(&g)
+	r.decorate(&g)
 	lang := opts.Language
 	if lang == "" {
 		lang = r.DefaultLanguage
@@ -519,9 +532,34 @@ func IsLocalArtwork(v string) bool {
 		(len(v) > 2 && v[1] == ':' && (v[2] == '\\' || v[2] == '/') && ('a' <= v[0]|32 && v[0]|32 <= 'z'))
 }
 
-func (r *Registry) markRunning(g *Game) {
+// decorate adds what Sunlight knows about a game beyond its provider: the
+// running flag, the user's marks and the play history. The history fills last_played when it
+// is more recent, and playtime_minutes when the provider has none (Steam's
+// own play time already counts the sessions started through Sunlight).
+func (r *Registry) decorate(g *Game) {
 	if r.Sessions != nil && r.Sessions.Running(g.Provider, g.ID) {
 		g.Running = true
+	}
+	if r.Marks != nil {
+		fav, hidden := r.Marks.Marks(g.Provider, g.ID)
+		if fav != nil {
+			g.Favorite = *fav
+		}
+		if hidden != nil {
+			g.Hidden = *hidden
+		}
+	}
+	if r.History != nil {
+		if a, ok := r.History.Activity(g.Provider, g.ID); ok {
+			g.Activity = &a
+			if g.LastPlayed == nil || a.LastPlayed.After(*g.LastPlayed) {
+				lp := a.LastPlayed
+				g.LastPlayed = &lp
+			}
+			if g.PlaytimeMinutes == 0 {
+				g.PlaytimeMinutes = a.TotalSeconds / 60
+			}
+		}
 	}
 }
 

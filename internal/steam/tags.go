@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,6 +75,10 @@ func (s *Provider) classify(games []*provider.Game, installedFirst func(uint32) 
 		}
 		g.Categories = provider.Labels(f.categories)
 		g.Tags = provider.Labels(f.features, colls[g.SteamAppID])
+		// The built-in collections are the user's marks until a client
+		// sets its own through Sunlight (provider.MarkView).
+		g.Favorite = slices.Contains(colls[g.SteamAppID], TagFavorites)
+		g.Hidden = slices.Contains(colls[g.SteamAppID], TagHidden)
 	}
 	t.mu.Unlock()
 	if s.cfg.Cache == nil || s.cfg.BackgroundDetails < 0 {

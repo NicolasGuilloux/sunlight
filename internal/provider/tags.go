@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Filter selects games in Registry.Games.
@@ -12,6 +14,10 @@ type Filter struct {
 	Categories []string // every category must match (case-insensitive)
 	Tags       []string // every tag must match (case-insensitive)
 	Query      string   // substring of the name (case-insensitive)
+	Played     *bool    // has a last_played date or play time
+	States     []State  // any of these states (empty: all)
+	Favorite   *bool
+	Hidden     *bool
 }
 
 // Match reports whether g passes the filter (the provider is checked by the
@@ -21,6 +27,18 @@ func (f Filter) Match(g Game) bool {
 		return false
 	}
 	if f.Query != "" && !strings.Contains(strings.ToLower(g.Name), strings.ToLower(strings.TrimSpace(f.Query))) {
+		return false
+	}
+	if f.Played != nil && g.Played() != *f.Played {
+		return false
+	}
+	if f.Favorite != nil && g.Favorite != *f.Favorite {
+		return false
+	}
+	if f.Hidden != nil && g.Hidden != *f.Hidden {
+		return false
+	}
+	if len(f.States) > 0 && !slices.Contains(f.States, g.State) {
 		return false
 	}
 	return hasAll(g.Categories, f.Categories) && hasAll(g.Tags, f.Tags)
@@ -101,4 +119,68 @@ func Labels(lists ...[]string) []string {
 		}
 	}
 	return out
+}
+
+// Played reports whether the game was ever played, as far as the provider or
+// Sunlight's history know.
+func (g Game) Played() bool {
+	return g.LastPlayed != nil || g.PlaytimeMinutes > 0 || g.Activity != nil
+}
+
+// Sort orders for SortGames.
+const (
+	SortName     = "name"     // A-Z (the default order of Registry.Games)
+	SortRecent   = "recent"   // last played first, never played last (by name)
+	SortPlaytime = "playtime" // most played first
+	SortSize     = "size"     // largest on disk first
+	SortAdded    = "updated"  // last installed or updated first (last_updated)
+)
+
+// ValidSort reports whether s is a known sort order.
+func ValidSort(s string) bool {
+	switch s {
+	case SortName, SortRecent, SortPlaytime, SortSize, SortAdded:
+		return true
+	}
+	return false
+}
+
+// SortGames reorders games (sorted by name) by key; ties keep the name
+// order.
+func SortGames(games []Game, key string) {
+	var less func(a, b Game) int
+	timeDesc := func(a, b *time.Time) int {
+		switch {
+		case a == nil && b == nil:
+			return 0
+		case a == nil:
+			return 1
+		case b == nil:
+			return -1
+		}
+		return b.Compare(*a)
+	}
+	switch key {
+	case SortRecent:
+		less = func(a, b Game) int { return timeDesc(a.LastPlayed, b.LastPlayed) }
+	case SortAdded:
+		less = func(a, b Game) int { return timeDesc(a.LastUpdated, b.LastUpdated) }
+	case SortPlaytime:
+		less = func(a, b Game) int { return cmpDesc(a.PlaytimeMinutes, b.PlaytimeMinutes) }
+	case SortSize:
+		less = func(a, b Game) int { return cmpDesc(a.SizeOnDisk, b.SizeOnDisk) }
+	default:
+		return
+	}
+	slices.SortStableFunc(games, less)
+}
+
+func cmpDesc(a, b int64) int {
+	switch {
+	case a > b:
+		return -1
+	case a < b:
+		return 1
+	}
+	return 0
 }

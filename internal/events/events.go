@@ -26,6 +26,8 @@ const (
 	GameStarted        = "game.started"          // data: session.Session
 	GameStopping       = "game.stopping"         // data: session.Session
 	GameStopped        = "game.stopped"          // data: session.Session (with end reason)
+	MarksUpdated       = "marks.updated"         // data: api.MarksChange (favorite or hidden changed)
+	ActivityUpdated    = "activity.updated"      // data: activity.Change (a finished session was added to the play history)
 )
 
 // GameRef identifies a game in event payloads.

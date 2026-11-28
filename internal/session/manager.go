@@ -81,6 +81,9 @@ type Manager struct {
 	// works when the server runs where the game runs (Windows, or Sunlight
 	// inside steam-headless). It reports whether game processes were found.
 	LocalStop func(ctx context.Context, plan provider.LaunchPlan) (bool, error)
+	// OnEnd, when set, is called with every session that ended (play
+	// history), after game.stopped is published.
+	OnEnd func(Session)
 
 	once     sync.Once
 	mu       sync.Mutex
@@ -268,6 +271,9 @@ func (m *Manager) end(s *session, reason string, code int, errMsg string) {
 	m.mu.Unlock()
 	m.Log.Info("game ended", "provider", s.Provider, "id", s.GameID, "name", s.Name, "reason", reason, "err", errMsg)
 	m.Events.Publish(events.GameStopped, snap)
+	if m.OnEnd != nil {
+		m.OnEnd(snap)
+	}
 }
 
 // ---------------------------------------------------------------------------

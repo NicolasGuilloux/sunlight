@@ -14,12 +14,15 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/NicolasGuilloux/sunlight/internal/activity"
 	"github.com/NicolasGuilloux/sunlight/internal/auth"
 	"github.com/NicolasGuilloux/sunlight/internal/custom"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/marks"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
@@ -47,6 +50,10 @@ type Sessions interface {
 type Server struct {
 	Providers *provider.Registry
 	Sessions  Sessions // optional: launch and stop are disabled without it
+	// History is the play history (optional).
+	History *activity.Store
+	// Marks keeps favorite and hidden games (optional).
+	Marks *marks.Store
 	// SunshineApp is the name of the generic Sunshine app whose command is
 	// `sunlight launch` (returned by the launch endpoint).
 	SunshineApp string
@@ -117,6 +124,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/games/{provider}/{id}/launch", s.authed(s.handleLaunch))
 	mux.Handle("POST /v1/games/{provider}/{id}/stop", s.authed(s.handleStop))
 	mux.Handle("GET /v1/sessions", s.authed(s.handleSessions))
+	mux.Handle("GET /v1/activity", s.authed(s.handleActivity))
+	mux.Handle("POST /v1/games/{provider}/{id}/favorite", s.authed(s.handleMark("favorite", true)))
+	mux.Handle("DELETE /v1/games/{provider}/{id}/favorite", s.authed(s.handleMark("favorite", false)))
+	mux.Handle("POST /v1/games/{provider}/{id}/hidden", s.authed(s.handleMark("hidden", true)))
+	mux.Handle("DELETE /v1/games/{provider}/{id}/hidden", s.authed(s.handleMark("hidden", false)))
 	mux.Handle("GET /v1/downloads", s.authed(s.handleDownloads))
 	mux.Handle("GET /v1/events", s.authed(s.handleEvents))
 	mux.Handle("GET /v1/system", s.authed(s.handleSystem))
@@ -426,6 +438,8 @@ var Features = []string{
 	"cancel",           // POST /v1/games/{provider}/{id}/cancel, pause/resume/update, install {"library"}, capabilities
 	"unpair",           // DELETE /v1/pair
 	"release_date_iso", // details.release_date_iso and details.release_year
+	"activity",         // play history: game.activity, GET /v1/activity, activity.updated, /v1/games sort, limit, played, state
+	"marks",            // favorite and hidden: game.favorite, game.hidden, POST|DELETE .../favorite and .../hidden, marks.updated, /v1/games favorite and hidden filters
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -525,15 +539,27 @@ func (s *Server) gameFilter(w http.ResponseWriter, r *http.Request) (provider.Fi
 			return f, false
 		}
 	}
-	switch q.Get("installed") {
-	case "true", "1":
-		t := true
-		f.Installed = &t
-	case "false", "0":
-		v := false
-		f.Installed = &v
+	f.Installed = boolParam(q.Get("installed"))
+	f.Played = boolParam(q.Get("played"))
+	f.Favorite = boolParam(q.Get("favorite"))
+	f.Hidden = boolParam(q.Get("hidden"))
+	for _, st := range q["state"] {
+		f.States = append(f.States, provider.State(st))
 	}
 	return f, true
+}
+
+// boolParam reads true/1 and false/0; anything else means "not set".
+func boolParam(v string) *bool {
+	switch v {
+	case "true", "1":
+		t := true
+		return &t
+	case "false", "0":
+		f := false
+		return &f
+	}
+	return nil
 }
 
 func (s *Server) handleGames(w http.ResponseWriter, r *http.Request) {
@@ -543,12 +569,105 @@ func (s *Server) handleGames(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	order := q.Get("sort")
+	if order != "" && !provider.ValidSort(order) {
+		writeError(w, http.StatusBadRequest, "bad_request", "sort must be name, recent, playtime, size or updated")
+		return
+	}
+	limit, err := limitParam(q.Get("limit"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	games, err := s.Providers.Games(r.Context(), f, opts)
 	if err != nil {
 		s.providerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"games": publicGames(games)})
+	provider.SortGames(games, order)
+	total := len(games)
+	if limit > 0 && len(games) > limit {
+		games = games[:limit]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"games": publicGames(games), "total": total})
+}
+
+// limitParam reads ?limit= (0 when absent).
+func limitParam(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, errors.New("limit must be a positive number")
+	}
+	return n, nil
+}
+
+// handleActivity returns the play history: the most recent sessions.
+func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, err := limitParam(q.Get("limit"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if limit == 0 {
+		limit = 50
+	}
+	out := []activity.Entry{}
+	if s.History != nil {
+		out = s.History.Recent(q.Get("provider"), q.Get("id"), limit)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
+}
+
+// handleMark sets or clears the favorite or hidden mark of a game, for every
+// client of this PC.
+func (s *Server) handleMark(which string, value bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Marks == nil {
+			writeError(w, http.StatusNotImplemented, "not_supported", "marks are disabled on this server")
+			return
+		}
+		pid, id := r.PathValue("provider"), r.PathValue("id")
+		p, ok := s.Providers.Get(pid)
+		if !ok {
+			writeError(w, http.StatusNotFound, "unknown_provider", fmt.Sprintf("unknown provider %q", pid))
+			return
+		}
+		g, err := p.Game(r.Context(), id)
+		if err != nil {
+			s.providerError(w, err)
+			return
+		}
+		var fav, hidden *bool
+		if which == "favorite" {
+			fav = &value
+		} else {
+			hidden = &value
+		}
+		if err := s.Marks.Set(pid, id, fav, hidden); err != nil {
+			s.providerError(w, err)
+			return
+		}
+		g, err = s.Providers.Game(r.Context(), pid, id, provider.GameOptions{})
+		if err != nil {
+			s.providerError(w, err)
+			return
+		}
+		out := MarksChange{GameRef: events.GameRef{Provider: pid, ID: id, Name: g.Name}, Favorite: g.Favorite, Hidden: g.Hidden}
+		s.Events.Publish(events.MarksUpdated, out)
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// MarksChange is the answer of the mark endpoints and the payload of
+// events.MarksUpdated.
+type MarksChange struct {
+	events.GameRef
+	Favorite bool `json:"favorite"`
+	Hidden   bool `json:"hidden"`
 }
 
 // handleCategories counts the categories and tags of the games matching the

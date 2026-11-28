@@ -99,7 +99,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--listen` | `:47900` | HTTPS address (clear of Sunshine's 47984-48010). |
-| `--data-dir` | user config dir + `/sunlight` (`/data` in Docker) | Certificate, `state.json` (server id, paired clients, hashed tokens), `admin.json`, `web.json` (hashed web UI password), `mcp.json` (hashed MCP tokens), `settings.json` (service keys set in the web UI, mode 0600), `providers/` (custom provider definitions), `cache/`. |
+| `--data-dir` | user config dir + `/sunlight` (`/data` in Docker) | Certificate, `state.json` (server id, paired clients, hashed tokens), `activity.json` (play history), `marks.json` (favorites and hidden games), `admin.json`, `web.json` (hashed web UI password), `mcp.json` (hashed MCP tokens), `settings.json` (service keys set in the web UI, mode 0600), `providers/` (custom provider definitions), `cache/`. |
 | `--name` | host name | Name shown in Moonshine and mDNS. |
 | `--steam-root` | auto | Steam root (the folder containing `steamapps`). |
 | `--steam-api-key` / `--steam-api-key-file` | | Steam Web API key ([get one](https://steamcommunity.com/dev/apikey)). Enables the complete owned list. |
@@ -289,7 +289,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/pair/{id}` | none | `pending`, or `approved` with the token (once). |
 | `DELETE /v1/pair` | token | The device unpairs itself: revokes the bearer token it sends (`204`), and only that one. A web session cannot use it; revoking other devices stays an owner action. |
 | `GET /v1/providers` | token | `{"providers": [{"id", "name", "capabilities": {"launch", "stop", "install", "metadata", "artwork", "edit", "cancel", "pause", "update", "install_library"}}]}`. `edit`: games can be added and changed through `/v1/manage/providers`. `cancel`, `pause` (pause and resume), `update` and `install_library` (install `{"library"}`) say which download actions the provider supports, so clients can grey out the others. |
-| `GET /v1/games` | token | `{"games": [...]}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
+| `GET /v1/games` | token | `{"games": [...], "total": n}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `played=true\|false` (has `last_played` or play time), `state=...` (repeatable, any of them, e.g. `state=update_required`), `favorite=true\|false`, `hidden=true\|false` (hidden games are listed unless `hidden=false`), `sort=name\|recent\|playtime\|size\|updated` (`recent`: last played first, never played last; `updated`: last installed or updated first), `limit=n` (after sorting; `total` counts the games before it), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
 | `GET /v1/categories` | token | `{"categories": [{"name", "count"}], "tags": [...]}` for the games matching the same query as `/v1/games`, most used first. |
 | `GET /v1/games/{provider}/{id}` | token | One game with `details` (metadata) and resolved artwork. Query: `lang=fr` (else `Accept-Language`, else `--language`), `details=false`. |
 | `POST /v1/games/{provider}/{id}/install` | token | `202` with a download. Optional body `{"library": "<path from /v1/system libraries>"}` (providers with `install_library` only, otherwise `501 not_supported`; `400 unknown_library`). `409 already_installed`, `503 provider_unavailable` when the client cannot be reached. Idempotent while pending. |
@@ -299,6 +299,9 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `POST /v1/games/{provider}/{id}/uninstall` | token | `202`. `409 not_installed` / `busy`. |
 | `POST /v1/games/{provider}/{id}/launch` | token | `202` `{"pending": {...}, "sunshine_app": "Sunlight"}`: queues the game for `sunlight launch`; then start a stream of that Sunshine app. `409 not_installed` / `busy`. |
 | `POST /v1/games/{provider}/{id}/stop` | token | `200` `{"stopped": n}`. `409 not_running`. |
+| `POST\|DELETE /v1/games/{provider}/{id}/favorite` | token | Marks or unmarks a favorite, for every client of this PC: `200 {"provider", "id", "name", "favorite", "hidden"}`, event `marks.updated`. |
+| `POST\|DELETE /v1/games/{provider}/{id}/hidden` | token | Hides or shows a game, same answer and event. Hidden games stay in `/v1/games` with `"hidden": true`; filter them out with `hidden=false`. |
+| `GET /v1/activity` | token | `{"sessions": [...]}`: the play history, most recent first (sessions started with `sunlight launch` that lasted at least 30 s). Query: `provider=`, `id=` (with `provider`), `limit=` (default 50, at most the 200 kept). |
 | `GET /v1/sessions` | token | `{"sessions": [...], "pending": {...}}`: games started by `sunlight launch` and the queued launch. |
 | `GET /v1/downloads` | token | `{"downloads": [...]}`: requested, queued, downloading, paused, uninstalling. |
 | `GET /v1/events` | token | Server-Sent Events, see below. |
@@ -313,6 +316,8 @@ A provider without a capability answers `501 not_supported`; an unknown provider
 | --- | --- |
 | `unpair` | `DELETE /v1/pair`. |
 | `release_date_iso` | `details.release_date_iso` and `details.release_year`. |
+| `activity` | Play history: `activity` on games, `GET /v1/activity`, event `activity.updated`; `/v1/games` `sort`, `limit`, `played`, `state`, and `total`. |
+| `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
 ```json
@@ -352,7 +357,8 @@ A game:
   "installed": false, "owned": true, "state": "downloading", "running": false,
   "size_on_disk": 2147483648, "install_dir": "/mnt/games/SteamLibrary/steamapps/common/Hades",
   "library": "/mnt/games/SteamLibrary", "build_id": "16012345",
-  "last_played": "2024-11-26T05:46:40Z", "playtime_minutes": 1234,
+  "last_played": "2024-11-26T05:46:40Z", "playtime_minutes": 1234, "favorite": true,
+  "activity": {"last_played": "2026-11-28T21:40:00Z", "last_session_seconds": 5400, "total_seconds": 72000, "sessions": 14},
   "categories": ["Action", "Indie", "RPG"], "tags": ["Single-player", "Full controller support", "Favorites"],
   "artwork": {
     "portrait": "https://cdn.cloudflare.steamstatic.com/steam/apps/1145360/library_600x900.jpg",
@@ -362,6 +368,8 @@ A game:
                "speed_bps": 31457280, "eta_seconds": 178}
 }
 ```
+
+`favorite` and `hidden` are the user's marks (omitted when false): set through Sunlight from any client, or else the provider's own (Steam's Favorites and Hidden collections). `activity` is Sunlight's play history of the game, present once it was played through `sunlight launch` for at least 30 s: end of the last session, its length, total time and number of sessions. `last_played` is the most recent of the provider's date (Steam) and the history; `playtime_minutes` is the provider's play time (Steam already counts the sessions started through Sunlight), or the history's total when the provider has none.
 
 `GET /v1/games/{provider}/{id}` adds `details` (below). `release_date` is the date as the source displays it, in the requested language. `release_date_iso` is the same date as `YYYY-MM-DD`, or `YYYY-MM` / `YYYY` when the source only gives that, and `release_year` its year; both are omitted when the date cannot be read ("Coming soon"). They come from IGDB's timestamp, or are read from the displayed date (Steam store in English, French, German, Spanish, Italian, Portuguese; a date typed in a custom game, such as `2020-09-17` or `17/09/2020`).
 
@@ -387,6 +395,14 @@ A session:
 
 Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`.
 
+A play history entry (`GET /v1/activity`, `activity.updated`):
+
+```json
+{"session_id": "40a478e645e7bc6f", "provider": "steam", "game_id": "570", "name": "Dota 2",
+ "started_at": "2026-11-28T20:10:00Z", "ended_at": "2026-11-28T21:40:00Z", "seconds": 5400, "end_reason": "exited",
+ "stream": {"app_name": "Sunlight", "width": 2560, "height": 1440, "fps": 120, "hdr": true}}
+```
+
 States: `not_installed`, `install_requested` (URI sent, Steam has not written a manifest yet), `queued`, `downloading`, `paused`, `update_required`, `uninstalling`, `installed`.
 
 Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game references use `provider` (it was `store` before API version 2):
@@ -407,6 +423,8 @@ Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game refere
 | `pairing.requested` | `{id, name, expires_at}`: a device asks to pair (the web UI shows it). |
 | `game.launch_requested` | Pending launch. |
 | `game.starting`, `game.started`, `game.stopping`, `game.stopped` | Session. |
+| `activity.updated` | `{provider, id, name, activity, session}`: a session that counts (30 s or more, exited or stopped) was added to the play history; `activity` is the game's new summary, `session` the history entry. |
+| `marks.updated` | `{provider, id, name, favorite, hidden}`: a client marked or unmarked a favorite, or hid or showed a game. |
 
 A `: ping` comment is sent every 15 s.
 
@@ -455,6 +473,8 @@ internal/custom       declarative providers: definitions, folder scan, manual ga
 internal/lichii       Lichii provider type: detection, defaults, play time, status
 internal/mcp          MCP server (JSON-RPC, Streamable HTTP) and its tools
 internal/session      launch/stop: session manager, control socket, runner, process finders
+internal/activity     play history of the sessions (activity.json)
+internal/marks        favorite and hidden marks (marks.json)
 internal/artwork      SteamGridDB client and cached resolver
 internal/metadata     metadata for non-Steam games: Steam store and IGDB sources, strict name matching, cached resolver
 internal/settings     service keys editable from the web UI (settings.json)

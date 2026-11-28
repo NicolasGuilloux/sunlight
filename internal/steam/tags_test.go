@@ -102,6 +102,9 @@ func TestGamesCategoriesAndTags(t *testing.T) {
 	if len(g.Categories) != 0 || !reflect.DeepEqual(g.Tags, []string{"Favorites", "Couch co-op"}) {
 		t.Fatalf("before details: %v %v", g.Categories, g.Tags)
 	}
+	if !g.Favorite || g.Hidden || byID()["620"].Favorite {
+		t.Errorf("favorite from the Favorites collection: %+v", g)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

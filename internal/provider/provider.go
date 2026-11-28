@@ -234,8 +234,25 @@ type Game struct {
 	// Editable: the game was added by hand (custom provider) and can be
 	// changed or removed.
 	Editable bool `json:"editable,omitempty"`
+	// Activity is the play history Sunlight recorded for the game (sessions
+	// started through `sunlight launch`), nil when it was never played that
+	// way. LastPlayed and PlaytimeMinutes above also take it into account.
+	Activity *Activity `json:"activity,omitempty"`
+	// Favorite and Hidden are the user's marks kept by Sunlight (shared by
+	// every client of this PC); see Registry.Flags.
+	Favorite bool `json:"favorite,omitempty"`
+	Hidden   bool `json:"hidden,omitempty"`
 	// Details is filled by GET /v1/games/{provider}/{id} only.
 	Details *Details `json:"details,omitempty"`
+}
+
+// Activity sums up the sessions of a game recorded by Sunlight. Sessions
+// shorter than a minimum (a launch that failed) are not counted.
+type Activity struct {
+	LastPlayed         time.Time `json:"last_played"`          // end of the last session
+	LastSessionSeconds int64     `json:"last_session_seconds"` // its duration
+	TotalSeconds       int64     `json:"total_seconds"`
+	Sessions           int       `json:"sessions"`
 }
 
 // Details is the descriptive metadata of a game.

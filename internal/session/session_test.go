@@ -187,6 +187,8 @@ func TestLaunchProcessGameAndStopFromAPI(t *testing.T) {
 
 func TestLaunchProcessGameExits(t *testing.T) {
 	e := newEnv(t)
+	ended := make(chan Session, 1)
+	e.m.OnEnd = func(s Session) { ended <- s }
 	r := wait(t, e.launch(context.Background(), "emu", "short", fastRunner(&fakeFinder{})))
 	if r.err != nil || r.res.Reason != "exited" || r.res.ExitCode != 3 {
 		t.Fatalf("result %+v", r)
@@ -194,6 +196,14 @@ func TestLaunchProcessGameExits(t *testing.T) {
 	s := e.waitEvent(t, events.GameStopped).Data.(Session)
 	if s.EndReason != "exited" || s.ExitCode != 3 {
 		t.Errorf("session %+v", s)
+	}
+	select {
+	case h := <-ended:
+		if h.ID != s.ID || h.EndedAt == nil {
+			t.Errorf("OnEnd got %+v", h)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("OnEnd not called")
 	}
 }
 
