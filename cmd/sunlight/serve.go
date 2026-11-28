@@ -461,12 +461,12 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 			"version":     version.Version,
 			"providers":   strings.Join(registry.IDs(), ","),
 			"sunshine_id": sunshineID,
-		}})
+		}}, log)
 		if err != nil {
 			log.Warn("mdns disabled", "err", err)
 		} else {
 			defer adv.Stop()
-			log.Info("mdns advertising", "service", mdns.ServiceType, "port", port)
+			log.Info("mdns advertising", append([]any{"service", mdns.ServiceType, "port", port}, adv.LogAttrs()...)...)
 		}
 	}
 

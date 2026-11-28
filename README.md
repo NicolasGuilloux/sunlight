@@ -24,7 +24,7 @@ See [COMPANION.md](COMPANION.md) for the design notes and the decisions taken fo
 - Install / uninstall through `steam://install/<appid>` and `steam://uninstall/<appid>`.
 - Download progress from the appmanifest counters (bytes, percent, smoothed speed, ETA), pushed over Server-Sent Events.
 - Pairing with a PIN, long-lived bearer tokens, HTTPS with a self-signed certificate, LAN-only by default.
-- mDNS advertisement as `_moonshine._tcp`.
+- mDNS advertisement as `_moonshine._tcp` over IPv4 and IPv6: through the host's avahi when it is reachable over D-Bus, otherwise with a built-in responder that shares UDP 5353 with avahi, mDNSResponder or Windows (see [mDNS](#mdns)).
 - Single static binary for linux/amd64, linux/arm64 and windows/amd64; small Docker image for a steam-headless sidecar.
 
 ## Build
@@ -74,6 +74,34 @@ In a steam-headless container that runs systemd (the current images do), the sam
 ### Windows
 
 Run `sunlight-windows-amd64.exe` as the user logged in to Steam. The Steam root comes from `HKCU\Software\Valve\Steam\SteamPath`, and commands go through `steam.exe` (`HKCU\...\SteamExe`). To start it at logon, run `sunlight.exe service install` once from that user's terminal (see [Running as a service](#running-as-a-service)). A real Windows service is not used: it runs in session 0 under another account, where the user's registry hive and Steam client are out of reach.
+
+### mDNS
+
+Sunlight advertises `_moonshine._tcp` (instance = `--name`, TXT `id`, `fp`, `api`, `version`, `providers`, `sunshine_id`) in one of two ways, chosen at startup and shown in the `mdns advertising` log line (`backend=avahi`, or `backend=builtin ipv4=… ipv6=…`):
+
+- **avahi** (Linux): when `org.freedesktop.Avahi` is on the system D-Bus (`DBUS_SYSTEM_BUS_ADDRESS`, default `/run/dbus/system_bus_socket`), the service is published through that avahi, which answers for it on every interface and IP family it serves. Avahi renames the service if the name is taken (`Name #2`), and Sunlight publishes again if avahi restarts. Pure Go, no extra library. When there is no such bus, Sunlight logs one info line and uses the built-in responder.
+- **built-in** (everywhere else): Sunlight answers queries itself. Its sockets set `SO_REUSEADDR` and `SO_REUSEPORT` (`SO_REUSEADDR` on Windows) and join `224.0.0.251` / `ff02::fb` on each LAN interface, like other responders do, so they share UDP 5353 with avahi (default settings), macOS mDNSResponder or the Windows resolver.
+
+The built-in responder cannot share the port with an avahi configured with `disallow-other-stacks=yes`, which binds UDP 5353 without `SO_REUSEADDR` so that no other program can. TrueNAS SCALE does this. Sunlight then logs a warning and answers only on the families avahi leaves free: Moonshine clients that look over IPv4 don't see it.
+
+**TrueNAS / steam-headless:** the steam-headless container runs its own D-Bus, without avahi, so Sunlight can't reach the host's avahi by default. To publish through the host's avahi:
+
+1. In the TrueNAS app settings of steam-headless, add a host path storage that mounts the host's D-Bus directory into the container (TrueNAS rewrites the rendered compose file, so don't edit it by hand). Read-only is enough. In compose terms:
+
+   ```yaml
+   volumes:
+     - /run/dbus:/run/host-dbus:ro
+   ```
+
+2. Point Sunlight at it. For the user service, add this line to `~/.config/sunlight/sunlight.env`:
+
+   ```sh
+   DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host-dbus/system_bus_socket
+   ```
+
+   Then run `systemctl --user restart sunlight`. The log then shows `mdns advertising ... backend=avahi`.
+
+The host's avahi lets any user publish services over D-Bus (its default policy), and the service gets avahi's host name and addresses. With host networking, these are Sunlight's own.
 
 ## Running as a service
 
@@ -474,7 +502,7 @@ Security: the password is stored as PBKDF2-SHA256 (600,000 iterations). A login 
 - `pipe` mode: does the client accept a bare `steam://...` line on `~/.steam/steam.pipe`?
 - How often Steam rewrites the appmanifest during a download (it decides how smooth the progress is), and the `StateFlags` values seen during download, pause, update and uninstall.
 - `appinfo.vdf` parsing on a current client (v29 format, tested on synthetic files only).
-- mDNS visibility from an iPhone with host networking (could not be checked from the dev machine).
+- mDNS visibility from an iPhone with host networking (could not be checked from the dev machine). On TrueNAS, IPv4 discovery needs the D-Bus mount described in [mDNS](#mdns).
 - Windows: registry detection, `steam.exe steam://...`, disk space on several drives.
 - Artwork URLs for recent games, which may only exist under the newer `store_item_assets` paths.
 - Launching: the steam-headless Sunshine runs `/run/sunlight/sunlight launch` as the `default` user and reaches `/run/sunlight/control.sock`; `steam steam://rungameid/<appid>` and `steam -applaunch <appid> <args>` reach the running client; current Steam still starts games under `reaper SteamLaunch AppId=<appid>`; the time Proton games take to appear (3 minute limit).
