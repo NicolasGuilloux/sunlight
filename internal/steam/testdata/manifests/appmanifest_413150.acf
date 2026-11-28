@@ -1,0 +1,41 @@
+"AppState"
+{
+	"appid"		"413150"
+	"universe"		"1"
+	"LauncherPath"		"/home/default/.local/share/Steam/ubuntu12_32/steam"
+	"name"		"Stardew Valley"
+	"StateFlags"		"1542"
+	"installdir"		"Stardew Valley"
+	"LastUpdated"		"1732650000"
+	"LastPlayed"		"1731000000"
+	"SizeOnDisk"		"650000000"
+	"StagingSize"		"0"
+	"buildid"		"15900000"
+	"LastOwner"		"76561197960287930"
+	"DownloadType"		"1"
+	"UpdateResult"		"0"
+	"BytesToDownload"		"250000000"
+	"BytesDownloaded"		"100000000"
+	"BytesToStage"		"250000000"
+	"BytesStaged"		"100000000"
+	"TargetBuildID"		"15900000"
+	"AutoUpdateBehavior"		"0"
+	"AllowOtherDownloadsWhileRunning"		"0"
+	"ScheduledAutoUpdate"		"0"
+	"InstalledDepots"
+	{
+		"4131501"
+		{
+			"manifest"		"1234567890123456789"
+			"size"		"650000000"
+		}
+	}
+	"UserConfig"
+	{
+		"language"		"english"
+	}
+	"MountedConfig"
+	{
+		"language"		"english"
+	}
+}
