@@ -423,8 +423,9 @@ func decodeStrict(r *http.Request, v any, limit int64) error {
 // version bump (api_version only changes when something is renamed or
 // removed). Never remove an entry.
 var Features = []string{
-	"cancel", // POST /v1/games/{provider}/{id}/cancel, pause/resume/update, install {"library"}, capabilities
-	"unpair", // DELETE /v1/pair
+	"cancel",           // POST /v1/games/{provider}/{id}/cancel, pause/resume/update, install {"library"}, capabilities
+	"unpair",           // DELETE /v1/pair
+	"release_date_iso", // details.release_date_iso and details.release_year
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {

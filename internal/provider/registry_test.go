@@ -33,7 +33,7 @@ func (p *testProvider) Status(context.Context) any { return nil }
 type metaProvider struct{ testProvider }
 
 func (p *metaProvider) Details(_ context.Context, id, lang string) (Details, error) {
-	return Details{ShortDescription: "about " + id, Language: lang}, nil
+	return Details{ShortDescription: "about " + id, Language: lang, ReleaseDate: "17 sept. 2020"}, nil
 }
 func (p *metaProvider) LaunchPlan(_ context.Context, id string, _ SunshineEnv) (LaunchPlan, error) {
 	return LaunchPlan{Name: id, Command: []string{"run", id}}, nil
@@ -130,6 +130,9 @@ func TestRegistryGameDetails(t *testing.T) {
 	}
 	if g.Details == nil || g.Details.ShortDescription != "about smw" || g.Details.Language != "fr" {
 		t.Errorf("details %+v", g.Details)
+	}
+	if g.Details.ReleaseDateISO != "2020-09-17" || g.Details.ReleaseYear != 2020 {
+		t.Errorf("release date not parsed: %+v", g.Details)
 	}
 	if g.Artwork.Portrait != "sgdb://smw" || len(art.resolved) != 1 {
 		t.Errorf("artwork not resolved: %+v", g.Artwork)

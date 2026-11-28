@@ -312,6 +312,7 @@ A provider without a capability answers `501 not_supported`; an unknown provider
 | Feature | Adds |
 | --- | --- |
 | `unpair` | `DELETE /v1/pair`. |
+| `release_date_iso` | `details.release_date_iso` and `details.release_year`. |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
 ```json
@@ -362,14 +363,14 @@ A game:
 }
 ```
 
-`GET /v1/games/{provider}/{id}` adds:
+`GET /v1/games/{provider}/{id}` adds `details` (below). `release_date` is the date as the source displays it, in the requested language. `release_date_iso` is the same date as `YYYY-MM-DD`, or `YYYY-MM` / `YYYY` when the source only gives that, and `release_year` its year; both are omitted when the date cannot be read ("Coming soon"). They come from IGDB's timestamp, or are read from the displayed date (Steam store in English, French, German, Spanish, Italian, Portuguese; a date typed in a custom game, such as `2020-09-17` or `17/09/2020`).
 
 ```json
 "details": {
   "short_description": "...", "description": "plain text", "description_html": "...",
   "developers": ["Supergiant Games"], "publishers": ["Supergiant Games"],
   "genres": ["Action", "Indie", "RPG"], "features": ["Single-player", "Full controller support"],
-  "release_date": "17 Sep, 2020", "website": "...", "required_age": 0, "controller_support": "full",
+  "release_date": "17 Sep, 2020", "release_date_iso": "2020-09-17", "release_year": 2020, "website": "...", "required_age": 0, "controller_support": "full",
   "platforms": ["windows", "mac"], "metacritic": {"score": 93, "url": "..."},
   "screenshots": [{"thumbnail": "...", "full": "..."}], "movies": [{"name": "...", "thumbnail": "...", "mp4": "...", "hls": "..."}],
   "source": "steam-store", "language": "fr", "fetched_at": "2026-11-28T10:00:00Z"

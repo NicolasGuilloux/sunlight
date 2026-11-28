@@ -240,14 +240,19 @@ type Game struct {
 
 // Details is the descriptive metadata of a game.
 type Details struct {
-	ShortDescription  string    `json:"short_description,omitempty"`
-	Description       string    `json:"description,omitempty"`      // plain text
-	DescriptionHTML   string    `json:"description_html,omitempty"` // as provided by the source
-	Developers        []string  `json:"developers,omitempty"`
-	Publishers        []string  `json:"publishers,omitempty"`
-	Genres            []string  `json:"genres,omitempty"`
-	Features          []string  `json:"features,omitempty"`     // "Single-player", "Full controller support"...
-	ReleaseDate       string    `json:"release_date,omitempty"` // as displayed by the source
+	ShortDescription string   `json:"short_description,omitempty"`
+	Description      string   `json:"description,omitempty"`      // plain text
+	DescriptionHTML  string   `json:"description_html,omitempty"` // as provided by the source
+	Developers       []string `json:"developers,omitempty"`
+	Publishers       []string `json:"publishers,omitempty"`
+	Genres           []string `json:"genres,omitempty"`
+	Features         []string `json:"features,omitempty"`     // "Single-player", "Full controller support"...
+	ReleaseDate      string   `json:"release_date,omitempty"` // as displayed by the source
+	// ReleaseDateISO is ReleaseDate as "YYYY-MM-DD", or "YYYY-MM" / "YYYY"
+	// when only that is known; ReleaseYear its year. Both are omitted when
+	// the date cannot be read (see ParseReleaseDate).
+	ReleaseDateISO    string    `json:"release_date_iso,omitempty"`
+	ReleaseYear       int       `json:"release_year,omitempty"`
 	ComingSoon        bool      `json:"coming_soon,omitempty"`
 	Website           string    `json:"website,omitempty"`
 	RequiredAge       int       `json:"required_age,omitempty"`

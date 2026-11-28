@@ -404,6 +404,7 @@ func (r *Registry) Game(ctx context.Context, providerID, id string, opts GameOpt
 		d, have = MergeDetails(d, extra.Details), true
 	}
 	if have {
+		d.FillReleaseDate()
 		g.Details = &d
 	}
 	return g, nil
@@ -445,7 +446,9 @@ func MergeDetails(own, extra Details) Details {
 	list(&out.Genres, extra.Genres)
 	list(&out.Features, extra.Features)
 	list(&out.Platforms, extra.Platforms)
-	str(&out.ReleaseDate, extra.ReleaseDate)
+	if out.ReleaseDate == "" && out.ReleaseDateISO == "" {
+		out.ReleaseDate, out.ReleaseDateISO, out.ReleaseYear = extra.ReleaseDate, extra.ReleaseDateISO, extra.ReleaseYear
+	}
 	str(&out.Website, extra.Website)
 	str(&out.ControllerSupport, extra.ControllerSupport)
 	str(&out.Languages, extra.Languages)

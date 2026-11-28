@@ -200,7 +200,9 @@ func (c *igdbGame) enrichment(lang string) provider.Enrichment {
 	}
 	d.ShortDescription = firstSentence(c.Summary)
 	if c.FirstReleaseDate > 0 {
-		d.ReleaseDate = time.Unix(c.FirstReleaseDate, 0).UTC().Format("2006-01-02")
+		t := time.Unix(c.FirstReleaseDate, 0).UTC()
+		d.ReleaseDate = t.Format("2006-01-02")
+		d.ReleaseDateISO, d.ReleaseYear = d.ReleaseDate, t.Year()
 	}
 	if c.TotalRating > 0 {
 		d.Rating = int(math.Round(c.TotalRating))
