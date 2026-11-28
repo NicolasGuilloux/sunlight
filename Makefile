@@ -1,4 +1,4 @@
-# Sunlight build helpers. Requires Go >= 1.24.
+# Sunlight build helpers. Requires Go >= 1.26.
 GO       ?= go
 BIN      ?= bin
 PKG      := github.com/NicolasGuilloux/sunlight
