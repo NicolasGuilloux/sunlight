@@ -116,3 +116,44 @@ func TestPairingValidationAndLimits(t *testing.T) {
 		t.Errorf("after expiry: %v", err)
 	}
 }
+
+func TestPairStatusReasons(t *testing.T) {
+	m, _, now := newManager(t)
+	denied, _ := m.StartPairing("a", "1111", "")
+	expired, _ := m.StartPairing("b", "2222", "")
+	if err := m.Deny(denied.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := m.PairStatus(denied.ID); !errors.Is(err, ErrPairDenied) {
+		t.Errorf("denied: %v", err)
+	}
+	*now = now.Add(6 * time.Minute)
+	if _, _, _, err := m.PairStatus(expired.ID); !errors.Is(err, ErrPairExpired) {
+		t.Errorf("expired: %v", err)
+	}
+	if _, _, _, err := m.PairStatus("nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown: %v", err)
+	}
+	// Forgotten after an hour.
+	*now = now.Add(2 * time.Hour)
+	if _, _, _, err := m.PairStatus(denied.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("denied, much later: %v", err)
+	}
+}
+
+func TestOnRevoke(t *testing.T) {
+	m, _, _ := newManager(t)
+	req, _ := m.StartPairing("a", "1111", "")
+	c, err := m.Approve("1111", req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	m.OnRevoke(func(id string) { got = append(got, id) })
+	if err := m.Revoke("missing"); !errors.Is(err, ErrNotFound) || len(got) != 0 {
+		t.Errorf("revoke unknown: %v %v", err, got)
+	}
+	if err := m.Revoke(c.ID); err != nil || len(got) != 1 || got[0] != c.ID {
+		t.Errorf("revoke: %v %v", err, got)
+	}
+}

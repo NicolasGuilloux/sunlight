@@ -276,6 +276,8 @@ Security: an MCP token gives full control of Sunlight, like the web password, an
 3. Moonshine polls `GET /v1/pair/{pair_id}` and receives the token once: `{"status": "approved", "token": "...", "fingerprint": "..."}`. It pins the certificate fingerprint and keeps the token in the Keychain.
 4. Every other call sends `Authorization: Bearer <token>`. `sunlight clients list` and `sunlight clients revoke <id>` manage devices. A device that forgets the PC calls `DELETE /v1/pair` with its token, which revokes that token only.
 
+While Moonshine polls, a `404` tells why the request is gone, by its error code: `pair_denied` (the owner rejected it: show "refused on the PC"), `pair_expired` (start again with a new PIN) or `pair_not_found`. Revoking a device (`sunlight clients revoke`, the web UI, or `DELETE /v1/pair`) also closes the `/v1/events` streams opened with its token, so the app reconnects and gets a `401` at once.
+
 Pending requests expire after 5 minutes and at most 5 can be pending. If two requests use the same PIN, approval asks for the request id. Only token hashes are stored. The admin commands use a separate HTTP listener bound to `127.0.0.1` on a random port, with a random admin token, both written to `<data-dir>/admin.json` (mode 0600). The LAN port never serves the admin API.
 
 ## API
@@ -286,7 +288,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | --- | --- | --- |
 | `GET /v1/info` | none | Name, server id, version, API version, `features` (see below), provider ids, certificate fingerprint, Sunshine id, `paired` (true if the sent token is valid). |
 | `POST /v1/pair` | none | Start pairing (`202`). |
-| `GET /v1/pair/{id}` | none | `pending`, or `approved` with the token (once). |
+| `GET /v1/pair/{id}` | none | `pending`, or `approved` with the token (once). A request that is gone answers `404` with error code `pair_denied` (rejected with `sunlight pair deny` or in the web UI), `pair_expired` (not approved within 5 minutes, or its token not fetched in time) or `pair_not_found` (unknown id). Denied and expired ids are remembered for an hour, then become `pair_not_found`. |
 | `DELETE /v1/pair` | token | The device unpairs itself: revokes the bearer token it sends (`204`), and only that one. A web session cannot use it; revoking other devices stays an owner action. |
 | `GET /v1/providers` | token | `{"providers": [{"id", "name", "capabilities": {"launch", "stop", "install", "metadata", "artwork", "edit", "cancel", "pause", "update", "install_library"}}]}`. `edit`: games can be added and changed through `/v1/manage/providers`. `cancel`, `pause` (pause and resume), `update` and `install_library` (install `{"library"}`) say which download actions the provider supports, so clients can grey out the others. |
 | `GET /v1/games` | token | `{"games": [...], "total": n}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `played=true\|false` (has `last_played` or play time), `state=...` (repeatable, any of them, e.g. `state=update_required`), `favorite=true\|false`, `hidden=true\|false` (hidden games are listed unless `hidden=false`), `sort=name\|recent\|playtime\|size\|updated` (`recent`: last played first, never played last; `updated`: last installed or updated first), `limit=n` (after sorting; `total` counts the games before it), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
@@ -321,6 +323,7 @@ A provider without a capability answers `501 not_supported`; an unknown provider
 | `activity` | Play history: `activity` on games, `GET /v1/activity`, event `activity.updated`; `/v1/games` `sort`, `limit`, `played`, `state`, and `total`. |
 | `libraries` | `GET /v1/libraries`; `used_bytes` and `disk_id` on libraries (also in `/v1/system`). |
 | `launch_options` | Launch body `{"timeout_seconds"}`, `running` in the launch answer, `DELETE .../launch`, event `game.launch_cancelled`. |
+| `pair_denied` | Error codes `pair_denied`, `pair_expired`, `pair_not_found` on `GET /v1/pair/{id}` (all `404`, before: `not_found`); event streams of a revoked device are closed. |
 | `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 

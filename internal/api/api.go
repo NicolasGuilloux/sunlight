@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/activity"
@@ -92,6 +93,44 @@ type Server struct {
 	MCPHTTPPort int
 
 	started time.Time
+
+	revokeOnce sync.Once
+	streamsMu  sync.Mutex
+	streams    map[string]map[chan struct{}]struct{} // client id -> open SSE streams
+}
+
+// trackStream registers an SSE stream of a paired client; the returned
+// channel is closed when the client is revoked.
+func (s *Server) trackStream(clientID string) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	s.streamsMu.Lock()
+	if s.streams == nil {
+		s.streams = map[string]map[chan struct{}]struct{}{}
+	}
+	if s.streams[clientID] == nil {
+		s.streams[clientID] = map[chan struct{}]struct{}{}
+	}
+	s.streams[clientID][ch] = struct{}{}
+	s.streamsMu.Unlock()
+	return ch, func() {
+		s.streamsMu.Lock()
+		delete(s.streams[clientID], ch)
+		if len(s.streams[clientID]) == 0 {
+			delete(s.streams, clientID)
+		}
+		s.streamsMu.Unlock()
+	}
+}
+
+// closeStreams ends the event streams of a revoked client, so it
+// reconnects and gets a 401 at once.
+func (s *Server) closeStreams(clientID string) {
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	for ch := range s.streams[clientID] {
+		close(ch)
+	}
+	delete(s.streams, clientID)
 }
 
 // Handler returns the HTTP handler.
@@ -103,6 +142,7 @@ func (s *Server) Handler() http.Handler {
 		s.Heartbeat = 15 * time.Second
 	}
 	s.started = time.Now()
+	s.revokeOnce.Do(func() { s.Auth.OnRevoke(s.closeStreams) })
 
 	mux := http.NewServeMux()
 	// Public.
@@ -445,6 +485,7 @@ var Features = []string{
 	"libraries",        // GET /v1/libraries, libraries used_bytes and disk_id
 	"launch_options",   // launch {"timeout_seconds"}, "running" in the launch answer, DELETE .../launch, game.launch_cancelled
 	"marks",            // favorite and hidden: game.favorite, game.hidden, POST|DELETE .../favorite and .../hidden, marks.updated, /v1/games favorite and hidden filters
+	"pair_denied",      // GET /v1/pair/{id} error codes pair_denied, pair_expired, pair_not_found; SSE closed on revoke
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -492,8 +533,15 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePairStatus(w http.ResponseWriter, r *http.Request) {
 	approved, token, clientID, err := s.Auth.PairStatus(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "unknown or expired pairing request")
+	switch {
+	case errors.Is(err, auth.ErrPairDenied):
+		writeError(w, http.StatusNotFound, "pair_denied", "the pairing request was rejected on the PC")
+		return
+	case errors.Is(err, auth.ErrPairExpired):
+		writeError(w, http.StatusNotFound, "pair_expired", "the pairing request expired; start again")
+		return
+	case err != nil:
+		writeError(w, http.StatusNotFound, "pair_not_found", "unknown pairing request")
 		return
 	}
 	if !approved {
@@ -990,6 +1038,12 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	ch, cancel := s.Events.Subscribe(64)
 	defer cancel()
+	var revoked <-chan struct{}
+	if p, _ := r.Context().Value(ctxKey{}).(principal); p.web == nil && p.client.ID != "" {
+		var untrack func()
+		revoked, untrack = s.trackStream(p.client.ID)
+		defer untrack()
+	}
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -1010,6 +1064,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-revoked:
 			return
 		case ev, ok := <-ch:
 			if !ok {

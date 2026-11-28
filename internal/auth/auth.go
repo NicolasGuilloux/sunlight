@@ -32,7 +32,14 @@ var (
 	ErrTooManyPending = errors.New("too many pending pairing requests, try again later")
 	ErrNotFound       = errors.New("no such pairing request or client")
 	ErrAmbiguous      = errors.New("several pending requests use this PIN, approve by id")
+	// PairStatus distinguishes why a request is gone.
+	ErrPairDenied  = errors.New("the pairing request was rejected on the PC")
+	ErrPairExpired = errors.New("the pairing request expired")
 )
+
+// forgetAfter is how long a denied or expired request id is remembered, so
+// a client polling it learns why it is gone.
+const forgetAfter = time.Hour
 
 // Client is a paired device.
 type Client struct {
@@ -76,12 +83,27 @@ type Manager struct {
 	mu       sync.Mutex
 	st       state
 	pending  map[string]*PairRequest
+	gone     map[string]goneRequest // denied or expired request ids
 	lastSave time.Time
+	onRevoke []func(clientID string)
+}
+
+type goneRequest struct {
+	err error // ErrPairDenied or ErrPairExpired
+	at  time.Time
+}
+
+// OnRevoke registers f, called with the id of every revoked client after
+// its token stopped working (to close its open event streams).
+func (m *Manager) OnRevoke(f func(clientID string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onRevoke = append(m.onRevoke, f)
 }
 
 // Open loads (or creates) the state file.
 func Open(path string) (*Manager, error) {
-	m := &Manager{path: path, now: time.Now, PairTTL: 5 * time.Minute, MaxPending: 5, pending: map[string]*PairRequest{}}
+	m := &Manager{path: path, now: time.Now, PairTTL: 5 * time.Minute, MaxPending: 5, pending: map[string]*PairRequest{}, gone: map[string]goneRequest{}}
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -128,13 +150,18 @@ func (m *Manager) StartPairing(name, pin, addr string) (PairRequest, error) {
 }
 
 // PairStatus reports a request's status. When approved, the token is
-// returned once and the request is forgotten.
+// returned once and the request is forgotten. A request that is gone
+// returns ErrPairDenied, ErrPairExpired (remembered for an hour), or
+// ErrNotFound.
 func (m *Manager) PairStatus(id string) (approved bool, token string, clientID string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.expire()
 	req, ok := m.pending[id]
 	if !ok {
+		if g, ok := m.gone[id]; ok {
+			return false, "", "", g.err
+		}
 		return false, "", "", ErrNotFound
 	}
 	if !req.Approved {
@@ -202,6 +229,7 @@ func (m *Manager) Deny(id string) error {
 		return ErrNotFound
 	}
 	delete(m.pending, id)
+	m.gone[id] = goneRequest{err: ErrPairDenied, at: m.now()}
 	return nil
 }
 
@@ -234,17 +262,28 @@ func (m *Manager) Clients() []Client {
 	return append([]Client(nil), m.st.Clients...)
 }
 
-// Revoke removes a client; its token stops working immediately.
+// Revoke removes a client; its token stops working immediately, and the
+// OnRevoke listeners are called.
 func (m *Manager) Revoke(id string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	found := false
+	var err error
 	for i, c := range m.st.Clients {
 		if c.ID == id {
 			m.st.Clients = append(m.st.Clients[:i], m.st.Clients[i+1:]...)
-			return m.save()
+			found, err = true, m.save()
+			break
 		}
 	}
-	return ErrNotFound
+	listeners := append([]func(string){}, m.onRevoke...)
+	m.mu.Unlock()
+	if !found {
+		return ErrNotFound
+	}
+	for _, f := range listeners {
+		f(id)
+	}
+	return err
 }
 
 func (m *Manager) expire() {
@@ -252,6 +291,12 @@ func (m *Manager) expire() {
 	for id, r := range m.pending {
 		if now.After(r.ExpiresAt) {
 			delete(m.pending, id)
+			m.gone[id] = goneRequest{err: ErrPairExpired, at: now}
+		}
+	}
+	for id, g := range m.gone {
+		if now.Sub(g.at) > forgetAfter {
+			delete(m.gone, id)
 		}
 	}
 }
