@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/agent"
@@ -135,10 +136,13 @@ func (a *agentLauncher) Open(ctx context.Context, uri string) error {
 // agent socket or the Steam pipe may appear after Sunlight started.
 type autoLauncher struct {
 	cfg  LauncherConfig
+	mu   sync.Mutex
 	last string
 }
 
 func (a *autoLauncher) Name() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.last == "" {
 		return "auto"
 	}
@@ -165,7 +169,9 @@ func (a *autoLauncher) Open(ctx context.Context, uri string) error {
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
 	a.last = l.Name()
+	a.mu.Unlock()
 	return l.Open(ctx, uri)
 }
 

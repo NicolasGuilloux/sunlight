@@ -1,0 +1,435 @@
+package steam
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/NicolasGuilloux/sunlight/internal/catalog"
+	"github.com/NicolasGuilloux/sunlight/internal/events"
+)
+
+// Tracker polls the library folders and appmanifest files, derives download
+// state and progress, and publishes events. Steam rewrites a manifest while it
+// downloads (BytesDownloaded / BytesToDownload, StateFlags), so polling every
+// second while something is active is enough for a progress bar.
+type Tracker struct {
+	Root    string
+	PathMap PathMapper
+	Events  *events.Broker
+	Log     *slog.Logger
+
+	// ActiveInterval / IdleInterval are the polling periods while a download
+	// is active and otherwise.
+	ActiveInterval time.Duration
+	IdleInterval   time.Duration
+	// AttentionAfter is how long an install request may stay without a
+	// manifest before we warn that the client may wait for a click.
+	AttentionAfter time.Duration
+	// RequestTTL drops unanswered requests.
+	RequestTTL time.Duration
+	// StallAfter is how long byte counters may stay still before a download
+	// inferred from moving counters goes back to "queued".
+	StallAfter time.Duration
+
+	now func() time.Time
+
+	mu       sync.RWMutex
+	libs     []LibraryFolder
+	libErr   error
+	apps     map[uint32]*trackedApp
+	requests map[uint32]*request
+	files    map[string]fileStamp
+	scanned  bool
+}
+
+type fileStamp struct {
+	mod  time.Time
+	size int64
+	m    AppManifest
+}
+
+type trackedApp struct {
+	m          AppManifest
+	state      catalog.State
+	speed      float64   // smoothed bytes/s
+	lastBytes  int64     // BytesDownloaded at lastChange
+	lastChange time.Time // when the counters last moved
+	updated    time.Time
+}
+
+type request struct {
+	appid     uint32
+	uninstall bool
+	name      string
+	at        time.Time
+	attention bool
+}
+
+func (t *Tracker) defaults() {
+	if t.ActiveInterval == 0 {
+		t.ActiveInterval = time.Second
+	}
+	if t.IdleInterval == 0 {
+		t.IdleInterval = 3 * time.Second
+	}
+	if t.AttentionAfter == 0 {
+		t.AttentionAfter = 30 * time.Second
+	}
+	if t.RequestTTL == 0 {
+		t.RequestTTL = 15 * time.Minute
+	}
+	if t.StallAfter == 0 {
+		t.StallAfter = 20 * time.Second
+	}
+	if t.now == nil {
+		t.now = time.Now
+	}
+	if t.Log == nil {
+		t.Log = slog.Default()
+	}
+	if t.apps == nil {
+		t.apps = map[uint32]*trackedApp{}
+		t.requests = map[uint32]*request{}
+		t.files = map[string]fileStamp{}
+	}
+}
+
+// Run polls until ctx is cancelled.
+func (t *Tracker) Run(ctx context.Context) {
+	t.mu.Lock()
+	t.defaults()
+	t.mu.Unlock()
+	for {
+		if err := t.Scan(); err != nil {
+			t.Log.Warn("steam scan", "err", err)
+		}
+		interval := t.IdleInterval
+		if t.busy() {
+			interval = t.ActiveInterval
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (t *Tracker) busy() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(t.requests) > 0 {
+		return true
+	}
+	for _, a := range t.apps {
+		if a.state.Active() {
+			return true
+		}
+	}
+	return false
+}
+
+// Scan performs one polling pass.
+func (t *Tracker) Scan() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.defaults()
+	now := t.now()
+
+	libs, err := LibraryFolders(t.Root, t.PathMap)
+	t.libs, t.libErr = libs, err
+
+	seen := map[uint32]AppManifest{}
+	files := map[string]fileStamp{}
+	for _, lib := range libs {
+		paths, err := ManifestPaths(lib.Path)
+		if err != nil {
+			continue // library on an unmounted disk, etc.
+		}
+		for _, p := range paths {
+			fi, err := os.Stat(p)
+			if err != nil {
+				continue
+			}
+			st, ok := t.files[p]
+			if !ok || !st.mod.Equal(fi.ModTime()) || st.size != fi.Size() {
+				m, err := ReadAppManifest(p)
+				if err != nil {
+					// Steam may be rewriting the file; keep the previous version.
+					if ok {
+						files[p] = st
+						seen[st.m.AppID] = st.m
+					}
+					continue
+				}
+				st = fileStamp{mod: fi.ModTime(), size: fi.Size(), m: m}
+			}
+			files[p] = st
+			if prev, dup := seen[st.m.AppID]; dup && prev.ModTime.After(st.m.ModTime) {
+				continue // same app in two libraries: keep the newest manifest
+			}
+			seen[st.m.AppID] = st.m
+		}
+	}
+	t.files = files
+
+	// The first scan only builds the initial picture: no events.
+	pub := func(typ string, data any) {
+		if t.scanned {
+			t.Events.Publish(typ, data)
+		}
+	}
+	changed := false
+	for id, m := range seen {
+		a, existed := t.apps[id]
+		if !existed {
+			a = &trackedApp{lastBytes: m.BytesDownloaded, lastChange: now}
+			t.apps[id] = a
+			changed = true
+		}
+		prevState := a.state
+		prevBytes := a.lastBytes
+		a.m = m
+		a.updated = now
+
+		// Speed from counter deltas.
+		moved := false
+		if m.BytesDownloaded != prevBytes {
+			if existed && m.BytesDownloaded > prevBytes {
+				dt := now.Sub(a.lastChange).Seconds()
+				if dt > 0 {
+					inst := float64(m.BytesDownloaded-prevBytes) / dt
+					if a.speed == 0 {
+						a.speed = inst
+					} else {
+						a.speed = 0.3*inst + 0.7*a.speed
+					}
+				}
+				moved = true
+			}
+			a.lastBytes = m.BytesDownloaded
+			a.lastChange = now
+		}
+		state := m.State()
+		if (state == catalog.StateQueued || state == catalog.StateUpdateRequired) &&
+			m.BytesToDownload > 0 && (moved || (a.speed > 0 && now.Sub(a.lastChange) < t.StallAfter)) {
+			state = catalog.StateDownloading
+		}
+		if state != catalog.StateDownloading || now.Sub(a.lastChange) >= t.StallAfter {
+			a.speed = 0
+		}
+		a.state = state
+
+		ref := events.GameRef{Store: StoreName, ID: strconv.FormatUint(uint64(id), 10), Name: m.Name}
+		req := t.requests[id]
+		installReq := req != nil && !req.uninstall
+		switch {
+		case existed && prevState != state:
+			pub(events.DownloadState, events.StateChange{GameRef: ref, From: string(prevState), To: string(state)})
+		case !existed && state.Active():
+			pub(events.DownloadState, events.StateChange{GameRef: ref, From: string(catalog.StateNotInstalled), To: string(state)})
+		}
+		if moved {
+			pub(events.DownloadProgress, t.download(a))
+		}
+		if state == catalog.StateInstalled && ((existed && prevState != catalog.StateInstalled) || (!existed && installReq)) {
+			pub(events.InstallFinished, ref)
+			changed = true
+		}
+		// The client reacted to an install request: from now on the manifest
+		// drives the state.
+		if installReq && state != catalog.StateNotInstalled {
+			t.Log.Info("steam picked up install", "appid", id, "name", m.Name, "state", state)
+			delete(t.requests, id)
+		}
+	}
+	for id, a := range t.apps {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		delete(t.apps, id)
+		changed = true
+		ref := events.GameRef{Store: StoreName, ID: strconv.FormatUint(uint64(id), 10), Name: a.m.Name}
+		pub(events.UninstallFinished, ref)
+		if req := t.requests[id]; req != nil && req.uninstall {
+			delete(t.requests, id)
+		}
+	}
+
+	// Requests still waiting for the client.
+	for id, req := range t.requests {
+		age := now.Sub(req.at)
+		ref := events.GameRef{Store: StoreName, ID: strconv.FormatUint(uint64(id), 10), Name: req.name}
+		switch {
+		case age >= t.RequestTTL:
+			delete(t.requests, id)
+			if !req.uninstall {
+				pub(events.InstallExpired, ref)
+			}
+		case age >= t.AttentionAfter && !req.attention:
+			req.attention = true
+			if a := t.apps[id]; a != nil {
+				pub(events.InstallAttention, t.download(a))
+			} else {
+				pub(events.InstallAttention, t.requestDownload(req))
+			}
+		}
+	}
+
+	if changed {
+		pub(events.LibraryChanged, nil)
+	}
+	t.scanned = true
+	return err
+}
+
+const attentionHint = "No reaction from Steam yet: the client may be showing a dialog that needs a click on the PC."
+
+func (t *Tracker) requestDownload(req *request) catalog.Download {
+	d := catalog.Download{
+		Store:       StoreName,
+		ID:          strconv.FormatUint(uint64(req.appid), 10),
+		Name:        req.name,
+		State:       catalog.StateRequested,
+		RequestedAt: req.at,
+		UpdatedAt:   req.at,
+	}
+	if req.uninstall {
+		d.State = catalog.StateUninstalling
+	}
+	if req.attention {
+		d.Hint = attentionHint
+	}
+	return d
+}
+
+func (t *Tracker) download(a *trackedApp) catalog.Download {
+	p := a.m.Progress()
+	p.SpeedBps = a.speed
+	if a.speed > 0 && p.BytesTotal > p.BytesDownloaded {
+		p.ETASeconds = int64(float64(p.BytesTotal-p.BytesDownloaded) / a.speed)
+	}
+	d := catalog.Download{
+		Store:     StoreName,
+		ID:        strconv.FormatUint(uint64(a.m.AppID), 10),
+		Name:      a.m.Name,
+		State:     a.state,
+		Progress:  p,
+		UpdatedAt: a.updated,
+	}
+	if req := t.requests[a.m.AppID]; req != nil {
+		d.RequestedAt = req.at
+		if req.attention {
+			d.Hint = attentionHint
+		}
+		if req.uninstall && d.State != catalog.StateUninstalling {
+			d.State = catalog.StateUninstalling
+		}
+	}
+	return d
+}
+
+// Request records that an install or uninstall was sent to the client.
+func (t *Tracker) Request(appid uint32, name string, uninstall bool) catalog.Download {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.defaults()
+	req := &request{appid: appid, name: name, uninstall: uninstall, at: t.now()}
+	t.requests[appid] = req
+	if a := t.apps[appid]; a != nil && !uninstall {
+		return t.download(a)
+	}
+	return t.requestDownload(req)
+}
+
+// Pending returns the open request for appid, if any.
+func (t *Tracker) Pending(appid uint32) (catalog.Download, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	req := t.requests[appid]
+	if req == nil {
+		return catalog.Download{}, false
+	}
+	if a := t.apps[appid]; a != nil {
+		return t.download(a), true
+	}
+	return t.requestDownload(req), true
+}
+
+// Downloads lists active operations, newest request first then by name.
+func (t *Tracker) Downloads() []catalog.Download {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	var out []catalog.Download
+	for id, a := range t.apps {
+		req := t.requests[id]
+		if a.state.Active() || (req != nil && req.uninstall) {
+			out = append(out, t.download(a))
+		}
+	}
+	for id, req := range t.requests {
+		if _, ok := t.apps[id]; !ok {
+			out = append(out, t.requestDownload(req))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].RequestedAt.Equal(out[j].RequestedAt) {
+			return out[i].RequestedAt.After(out[j].RequestedAt)
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// AppSnapshot is the tracker's view of one installed (or installing) app.
+type AppSnapshot struct {
+	Manifest AppManifest
+	State    catalog.State
+	Download *catalog.Download // set when active
+}
+
+// Apps returns the apps that have a manifest.
+func (t *Tracker) Apps() map[uint32]AppSnapshot {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make(map[uint32]AppSnapshot, len(t.apps))
+	for id, a := range t.apps {
+		s := AppSnapshot{Manifest: a.m, State: a.state}
+		if a.state.Active() {
+			d := t.download(a)
+			s.Download = &d
+		}
+		out[id] = s
+	}
+	return out
+}
+
+// Manifests returns the current manifests (for the local owned source).
+func (t *Tracker) Manifests() []AppManifest {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make([]AppManifest, 0, len(t.apps))
+	for _, a := range t.apps {
+		out = append(out, a.m)
+	}
+	return out
+}
+
+// Libraries returns the library folders seen by the last scan.
+func (t *Tracker) Libraries() ([]LibraryFolder, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return append([]LibraryFolder(nil), t.libs...), t.libErr
+}
+
+// Scanned reports whether at least one scan completed.
+func (t *Tracker) Scanned() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.scanned
+}
