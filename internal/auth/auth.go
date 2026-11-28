@@ -233,6 +233,21 @@ func (m *Manager) Deny(id string) error {
 	return nil
 }
 
+// Cancel drops a pending request on behalf of the client that made it (it
+// knows the request id). An approved, denied, expired or unknown request
+// returns ErrNotFound.
+func (m *Manager) Cancel(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expire()
+	req, ok := m.pending[id]
+	if !ok || req.Approved {
+		return ErrNotFound
+	}
+	delete(m.pending, id)
+	return nil
+}
+
 // Authenticate checks a bearer token.
 func (m *Manager) Authenticate(token string) (Client, bool) {
 	if token == "" {

@@ -150,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/pair", s.handlePair)
 	mux.HandleFunc("GET /v1/pair/{id}", s.handlePairStatus)
 	mux.HandleFunc("DELETE /v1/pair", s.handleUnpair)
+	mux.HandleFunc("DELETE /v1/pair/{id}", s.handlePairCancel)
 	// Paired clients.
 	mux.Handle("GET /v1/providers", s.authed(s.handleProviders))
 	mux.Handle("GET /v1/games", s.authed(s.handleGames))
@@ -486,6 +487,7 @@ var Features = []string{
 	"launch_options",   // launch {"timeout_seconds"}, "running" in the launch answer, DELETE .../launch, game.launch_cancelled
 	"marks",            // favorite and hidden: game.favorite, game.hidden, POST|DELETE .../favorite and .../hidden, marks.updated, /v1/games favorite and hidden filters
 	"pair_denied",      // GET /v1/pair/{id} error codes pair_denied, pair_expired, pair_not_found; SSE closed on revoke
+	"pair_cancel",      // DELETE /v1/pair/{id}
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -555,6 +557,18 @@ func (s *Server) handlePairStatus(w http.ResponseWriter, r *http.Request) {
 		"server_id":   s.Info.ID,
 		"fingerprint": s.Info.Fingerprint,
 	})
+}
+
+// handlePairCancel lets a client withdraw its own pending request: knowing
+// the random request id is the authorization, as for GET /v1/pair/{id}.
+func (s *Server) handlePairCancel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.Auth.Cancel(id); err != nil {
+		writeError(w, http.StatusNotFound, "pair_not_found", "no pending pairing request with this id")
+		return
+	}
+	s.Log.Info("pairing request cancelled by the client", "request", id)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleUnpair lets a paired device forget itself: it revokes the token it

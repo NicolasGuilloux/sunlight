@@ -157,3 +157,25 @@ func TestOnRevoke(t *testing.T) {
 		t.Errorf("revoke: %v %v", err, got)
 	}
 }
+
+func TestCancelPairing(t *testing.T) {
+	m, _, _ := newManager(t)
+	req, _ := m.StartPairing("a", "1111", "")
+	if err := m.Cancel(req.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Pending()) != 0 {
+		t.Error("cancelled request still pending")
+	}
+	if err := m.Cancel(req.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("second cancel: %v", err)
+	}
+	if _, err := m.Approve("1111", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("approve a cancelled request: %v", err)
+	}
+	approved, _ := m.StartPairing("b", "2222", "")
+	m.Approve("2222", "")
+	if err := m.Cancel(approved.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("cancel an approved request: %v", err)
+	}
+}

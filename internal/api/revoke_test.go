@@ -121,3 +121,26 @@ func contains(list []any, v string) bool {
 	}
 	return false
 }
+
+func TestPairCancel(t *testing.T) {
+	e := newEnv(t)
+	_, body := e.do(t, "POST", "/v1/pair", "", `{"name":"Mac","pin":"8642"}`)
+	id := body["pair_id"].(string)
+	if code, _ := e.do(t, "DELETE", "/v1/pair/"+id, "", ""); code != http.StatusNoContent {
+		t.Fatalf("cancel: %d", code)
+	}
+	if _, body := e.do(t, "GET", "/v1/admin/pairings", "", "", "X-Sunlight-Admin", e.admin); len(body["pairings"].([]any)) != 0 {
+		t.Errorf("still pending: %v", body)
+	}
+	for _, path := range []string{"/v1/pair/" + id, "/v1/pair/unknown"} {
+		if code, body := e.do(t, "DELETE", path, "", ""); code != 404 || errCode(body) != "pair_not_found" {
+			t.Errorf("DELETE %s: %d %v", path, code, body)
+		}
+	}
+	if code, body := e.do(t, "GET", "/v1/pair/"+id, "", ""); code != 404 || errCode(body) != "pair_not_found" {
+		t.Errorf("GET after cancel: %d %v", code, body)
+	}
+	if _, body := e.do(t, "GET", "/v1/info", "", ""); !contains(body["features"].([]any), "pair_cancel") {
+		t.Errorf("features %v", body["features"])
+	}
+}
