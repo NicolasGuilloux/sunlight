@@ -274,7 +274,7 @@ Security: an MCP token gives full control of Sunlight, like the web password, an
 1. Moonshine generates a 4-8 digit PIN, shows it and calls `POST /v1/pair` with `{"name": "...", "pin": "..."}`. It gets a `pair_id` and the certificate fingerprint.
 2. Sunlight logs the request. On the PC (or `docker compose exec sunlight ...`), the owner runs `sunlight pair approve <PIN>` (`sunlight pair list` shows pending requests).
 3. Moonshine polls `GET /v1/pair/{pair_id}` and receives the token once: `{"status": "approved", "token": "...", "fingerprint": "..."}`. It pins the certificate fingerprint and keeps the token in the Keychain.
-4. Every other call sends `Authorization: Bearer <token>`. `sunlight clients list` and `sunlight clients revoke <id>` manage devices.
+4. Every other call sends `Authorization: Bearer <token>`. `sunlight clients list` and `sunlight clients revoke <id>` manage devices. A device that forgets the PC calls `DELETE /v1/pair` with its token, which revokes that token only.
 
 Pending requests expire after 5 minutes and at most 5 can be pending. If two requests use the same PIN, approval asks for the request id. Only token hashes are stored. The admin commands use a separate HTTP listener bound to `127.0.0.1` on a random port, with a random admin token, both written to `<data-dir>/admin.json` (mode 0600). The LAN port never serves the admin API.
 
@@ -287,6 +287,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/info` | none | Name, server id, version, API version, `features` (see below), provider ids, certificate fingerprint, Sunshine id, `paired` (true if the sent token is valid). |
 | `POST /v1/pair` | none | Start pairing (`202`). |
 | `GET /v1/pair/{id}` | none | `pending`, or `approved` with the token (once). |
+| `DELETE /v1/pair` | token | The device unpairs itself: revokes the bearer token it sends (`204`), and only that one. A web session cannot use it; revoking other devices stays an owner action. |
 | `GET /v1/providers` | token | `{"providers": [{"id", "name", "capabilities": {"launch", "stop", "install", "metadata", "artwork", "edit", "cancel", "pause", "update", "install_library"}}]}`. `edit`: games can be added and changed through `/v1/manage/providers`. `cancel`, `pause` (pause and resume), `update` and `install_library` (install `{"library"}`) say which download actions the provider supports, so clients can grey out the others. |
 | `GET /v1/games` | token | `{"games": [...]}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
 | `GET /v1/categories` | token | `{"categories": [{"name", "count"}], "tags": [...]}` for the games matching the same query as `/v1/games`, most used first. |
@@ -310,6 +311,7 @@ A provider without a capability answers `501 not_supported`; an unknown provider
 
 | Feature | Adds |
 | --- | --- |
+| `unpair` | `DELETE /v1/pair`. |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
 ```json

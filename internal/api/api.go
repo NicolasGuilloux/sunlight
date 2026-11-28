@@ -101,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/info", s.handleInfo)
 	mux.HandleFunc("POST /v1/pair", s.handlePair)
 	mux.HandleFunc("GET /v1/pair/{id}", s.handlePairStatus)
+	mux.HandleFunc("DELETE /v1/pair", s.handleUnpair)
 	// Paired clients.
 	mux.Handle("GET /v1/providers", s.authed(s.handleProviders))
 	mux.Handle("GET /v1/games", s.authed(s.handleGames))
@@ -423,6 +424,7 @@ func decodeStrict(r *http.Request, v any, limit int64) error {
 // removed). Never remove an entry.
 var Features = []string{
 	"cancel", // POST /v1/games/{provider}/{id}/cancel, pause/resume/update, install {"library"}, capabilities
+	"unpair", // DELETE /v1/pair
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -485,6 +487,23 @@ func (s *Server) handlePairStatus(w http.ResponseWriter, r *http.Request) {
 		"server_id":   s.Info.ID,
 		"fingerprint": s.Info.Fingerprint,
 	})
+}
+
+// handleUnpair lets a paired device forget itself: it revokes the token it
+// sends, and only that one (a device cannot revoke other devices).
+func (s *Server) handleUnpair(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.Auth.Authenticate(bearer(r))
+	if !ok {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="sunlight"`)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "send the token of the device to unpair")
+		return
+	}
+	if err := s.Auth.Revoke(c.ID); err != nil {
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	s.Log.Info("client unpaired itself", "client", c.Name, "id", c.ID)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---------------------------------------------------------------------------
