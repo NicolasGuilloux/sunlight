@@ -1,0 +1,16 @@
+// A comment at the top
+"Root"
+{
+	"Path"		"C:\\Program Files (x86)\\Steam"
+	"Quote"		"say \"hi\""
+	"Tabbed"	"a\tb"
+	unquoted_key	unquoted_value
+	"Raw"		"D:\Games\Steam"
+	"dup"		"1"
+	"dup"		"2"
+	"cond"		"win"	[$WIN32]
+	"Nested" { "deep" { "value" "42" } } // trailing comment
+	"empty"
+	{
+	}
+}
