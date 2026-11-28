@@ -1,0 +1,57 @@
+# Sunlight as a sidecar of steam-headless (https://github.com/Steam-Headless/docker-steam-headless).
+#
+# Adapt the two shared paths to your steam-headless setup: Sunlight must see
+# the Steam home and every game library at the SAME paths as Steam does (or
+# use SUNLIGHT_PATH_MAP to translate them).
+#
+#   docker compose up -d
+#   docker compose logs -f sunlight        # fingerprint, pairing requests
+#   docker compose exec sunlight sunlight pair approve <PIN>
+
+services:
+  steam-headless:
+    image: josh5/steam-headless:latest
+    # ... keep your existing steam-headless configuration (devices, env, ...).
+    network_mode: host
+    environment:
+      - PUID=1000
+      - PGID=1000
+    volumes:
+      - /opt/container-data/steam-headless/home:/home/default:rw
+      - /mnt/games:/mnt/games:rw
+      # Shared with Sunlight: agent socket + exported sunlight binary.
+      - sunlight-run:/run/sunlight:rw
+      # Starts `sunlight agent` next to the Steam client (see the script).
+      - ./steam-headless/sunlight-agent.sh:/home/default/init.d/90-sunlight-agent.sh:ro
+
+  sunlight:
+    image: ghcr.io/nicolasguilloux/sunlight:latest
+    build: ..
+    restart: unless-stopped
+    # Host networking: LAN clients see the real source address (LAN filter)
+    # and mDNS multicast reaches the network.
+    network_mode: host
+    user: "1000:1000"            # same uid/gid as steam-headless PUID/PGID
+    environment:
+      SUNLIGHT_NAME: gaming-pc
+      SUNLIGHT_STEAM_ROOT: /home/default/.local/share/Steam
+      # agent: steam:// commands go through `sunlight agent` in steam-headless.
+      SUNLIGHT_LAUNCHER: auto
+      # Optional, for the complete owned games list:
+      # SUNLIGHT_STEAM_API_KEY_FILE: /run/secrets/steam_api_key
+      # SUNLIGHT_STEAM_ID: "7656119xxxxxxxxxx"
+      SUNLIGHT_SUNSHINE_STATE: /home/default/.config/sunshine/sunshine_state.json
+    volumes:
+      - sunlight-data:/data
+      - sunlight-run:/run/sunlight
+      - /opt/container-data/steam-headless/home:/home/default:ro
+      - /mnt/games:/mnt/games:ro
+    # secrets: [steam_api_key]
+
+volumes:
+  sunlight-data:
+  sunlight-run:
+
+# secrets:
+#   steam_api_key:
+#     file: ./steam_api_key.txt
