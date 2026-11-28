@@ -282,7 +282,13 @@ func TestEventsStream(t *testing.T) {
 	for e.broker.Subscribers() == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}
-	go e.do(t, "POST", "/v1/games/steam/620/install", tok, "")
+	go func() {
+		req, _ := http.NewRequest("POST", e.srv.URL+"/v1/games/steam/620/install", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
 	if typ, data := next(); typ != events.InstallRequested || !strings.Contains(data, `"id":"620"`) {
 		t.Fatalf("event %s %s", typ, data)
 	}
