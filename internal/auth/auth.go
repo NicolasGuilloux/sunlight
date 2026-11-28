@@ -40,7 +40,7 @@ type Client struct {
 	Name      string    `json:"name"`
 	TokenHash string    `json:"token_sha256,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	LastSeen  time.Time `json:"last_seen,omitempty"`
+	LastSeen  time.Time `json:"last_seen,omitzero"`
 	Addr      string    `json:"addr,omitempty"` // address it paired from
 }
 

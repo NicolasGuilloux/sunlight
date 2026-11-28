@@ -73,16 +73,29 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/downloads", s.authed(s.handleDownloads))
 	mux.Handle("GET /v1/events", s.authed(s.handleEvents))
 	mux.Handle("GET /v1/system", s.authed(s.handleSystem))
-	// Local administration.
+	mux.HandleFunc("/", notFound)
+	return s.recoverer(s.lanOnly(mux))
+}
+
+// AdminHandler serves the local administration API. It is meant for a
+// separate listener bound to 127.0.0.1, so the LAN port never exposes it; it
+// additionally checks the peer is loopback and the admin token.
+func (s *Server) AdminHandler() http.Handler {
+	if s.Log == nil {
+		s.Log = slog.Default()
+	}
+	mux := http.NewServeMux()
 	mux.Handle("GET /v1/admin/pairings", s.admin(s.handleAdminPairings))
 	mux.Handle("POST /v1/admin/pairings/approve", s.admin(s.handleAdminApprove))
 	mux.Handle("POST /v1/admin/pairings/{id}/deny", s.admin(s.handleAdminDeny))
 	mux.Handle("GET /v1/admin/clients", s.admin(s.handleAdminClients))
 	mux.Handle("DELETE /v1/admin/clients/{id}", s.admin(s.handleAdminRevoke))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
-	})
-	return s.recoverer(s.lanOnly(mux))
+	mux.HandleFunc("/", notFound)
+	return s.recoverer(mux)
+}
+
+func notFound(w http.ResponseWriter, r *http.Request) {
+	writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 }
 
 // ---------------------------------------------------------------------------

@@ -79,6 +79,7 @@ func (f *fakeStore) Status(context.Context) any { return map[string]string{"owne
 
 type testEnv struct {
 	srv    *httptest.Server
+	adm    *httptest.Server
 	auth   *auth.Manager
 	broker *events.Broker
 	store  *fakeStore
@@ -99,12 +100,18 @@ func newEnv(t *testing.T) *testEnv {
 		Info: Info{Name: "pc", ID: m.ServerID(), Fingerprint: "ab"}, Heartbeat: 50 * time.Millisecond}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &testEnv{srv: srv, auth: m, broker: b, store: st, admin: "admin-secret"}
+	adm := httptest.NewServer(s.AdminHandler())
+	t.Cleanup(adm.Close)
+	return &testEnv{srv: srv, adm: adm, auth: m, broker: b, store: st, admin: "admin-secret"}
 }
 
 func (e *testEnv) do(t *testing.T, method, path, token, body string, hdr ...string) (int, map[string]any) {
 	t.Helper()
-	req, _ := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
+	base := e.srv.URL
+	if strings.HasPrefix(path, "/v1/admin/") {
+		base = e.adm.URL
+	}
+	req, _ := http.NewRequest(method, base+path, strings.NewReader(body))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -239,6 +246,15 @@ func TestGameEndpoints(t *testing.T) {
 	}
 	if code, _ := e.do(t, "GET", "/v1/nope", tok, ""); code != 404 {
 		t.Errorf("unknown route: %d", code)
+	}
+	// The admin API is not served on the LAN port.
+	resp, err := http.Get(e.srv.URL + "/v1/admin/clients")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Errorf("admin on LAN port: %d", resp.StatusCode)
 	}
 }
 

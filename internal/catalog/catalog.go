@@ -76,7 +76,7 @@ type Download struct {
 	Name        string    `json:"name"`
 	State       State     `json:"state"`
 	Progress    Progress  `json:"progress"`
-	RequestedAt time.Time `json:"requested_at,omitempty"`
+	RequestedAt time.Time `json:"requested_at,omitzero"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	// Hint is a human-readable note, e.g. when the store client seems to wait
 	// for a confirmation on the PC.
