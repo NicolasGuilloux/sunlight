@@ -7,4 +7,6 @@ package version
 var Version = "dev"
 
 // APIVersion is the version of the HTTP API exposed under /v1.
-const APIVersion = 1
+// 2: "store" became "provider" (game, download, library, events), launch,
+// stop, sessions, providers and game details were added.
+const APIVersion = 2

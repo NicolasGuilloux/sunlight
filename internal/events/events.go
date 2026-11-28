@@ -6,24 +6,32 @@ import (
 	"time"
 )
 
-// Event types published by stores.
+// Event types published by providers and the session manager.
 const (
-	DownloadProgress   = "download.progress"   // data: catalog.Download
-	DownloadState      = "download.state"      // data: StateChange
-	InstallRequested   = "install.requested"   // data: catalog.Download
-	InstallAttention   = "install.attention"   // data: catalog.Download (store client may wait for a click)
-	InstallFinished    = "install.finished"    // data: GameRef
-	InstallExpired     = "install.expired"     // data: GameRef (no reaction from the client)
-	UninstallRequested = "uninstall.requested" // data: GameRef
-	UninstallFinished  = "uninstall.finished"  // data: GameRef
-	LibraryChanged     = "library.changed"     // data: GameRef or nil
+	DownloadProgress   = "download.progress"     // data: provider.Download
+	DownloadState      = "download.state"        // data: StateChange
+	InstallRequested   = "install.requested"     // data: provider.Download
+	InstallAttention   = "install.attention"     // data: provider.Download (store client may wait for a click)
+	InstallFinished    = "install.finished"      // data: GameRef
+	InstallExpired     = "install.expired"       // data: GameRef (no reaction from the client)
+	UninstallRequested = "uninstall.requested"   // data: GameRef
+	UninstallFinished  = "uninstall.finished"    // data: GameRef
+	LibraryChanged     = "library.changed"       // data: GameRef or nil
+	ArtworkUpdated     = "artwork.updated"       // data: artwork.ArtworkEvent (SteamGridDB lookup finished)
+	MetadataUpdated    = "metadata.updated"      // data: GameRef (categories and tags of a game changed)
+	PairingRequested   = "pairing.requested"     // data: {id, name, expires_at} (approve in the web UI or with sunlight pair approve)
+	LaunchRequested    = "game.launch_requested" // data: session.Pending (waiting for Sunshine to run `sunlight launch`)
+	GameStarting       = "game.starting"         // data: session.Session
+	GameStarted        = "game.started"          // data: session.Session
+	GameStopping       = "game.stopping"         // data: session.Session
+	GameStopped        = "game.stopped"          // data: session.Session (with end reason)
 )
 
 // GameRef identifies a game in event payloads.
 type GameRef struct {
-	Store string `json:"store"`
-	ID    string `json:"id"`
-	Name  string `json:"name,omitempty"`
+	Provider string `json:"provider"`
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
 }
 
 // StateChange is the payload of DownloadState.

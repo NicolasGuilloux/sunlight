@@ -3,7 +3,7 @@ package steam
 import (
 	"strings"
 
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
 
 // StateFlags is the EAppState bitfield stored in appmanifest files.
@@ -75,31 +75,31 @@ func (s StateFlags) String() string {
 const busyFlags = FlagUpdateRunning | FlagDownloading | FlagStaging | FlagCommitting |
 	FlagPreallocating | FlagAddingFiles | FlagValidating | FlagReconfiguring
 
-// State maps the flags to a catalog state. Common values seen in manifests:
+// State maps the flags to a provider state. Common values seen in manifests:
 //
 //	4    FullyInstalled                         -> installed
 //	6    UpdateRequired|FullyInstalled          -> update_required
 //	1026 UpdateRequired|UpdateStarted           -> queued (downloading if bytes move)
 //	1030 UpdateRequired|FullyInstalled|Started  -> queued update
 //	1542 ...|UpdatePaused                       -> paused
-func (s StateFlags) State() catalog.State {
+func (s StateFlags) State() provider.State {
 	switch {
 	case s.any(FlagUninstalling):
-		return catalog.StateUninstalling
+		return provider.StateUninstalling
 	case s.any(FlagUpdatePaused):
-		return catalog.StatePaused
+		return provider.StatePaused
 	case s.any(busyFlags):
-		return catalog.StateDownloading
+		return provider.StateDownloading
 	case s.any(FlagUpdateStarted):
-		return catalog.StateQueued
+		return provider.StateQueued
 	case s.any(FlagUpdateRequired):
 		if s.Has(FlagFullyInstalled) {
-			return catalog.StateUpdateRequired
+			return provider.StateUpdateRequired
 		}
-		return catalog.StateQueued
+		return provider.StateQueued
 	case s.Has(FlagFullyInstalled):
-		return catalog.StateInstalled
+		return provider.StateInstalled
 	default:
-		return catalog.StateNotInstalled
+		return provider.StateNotInstalled
 	}
 }

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/steam/steamtest"
 )
 
@@ -90,7 +90,7 @@ func TestTrackerInstallLifecycle(t *testing.T) {
 	}
 
 	d := s.tr.Request(620, "Portal 2", false)
-	if d.State != catalog.StateRequested {
+	if d.State != provider.StateRequested {
 		t.Fatalf("request state = %s", d.State)
 	}
 	if dl := s.tr.Downloads(); len(dl) != 1 || dl[0].ID != "620" || dl[0].Hint != "" {
@@ -115,7 +115,7 @@ func TestTrackerInstallLifecycle(t *testing.T) {
 	if _, pending := s.tr.Pending(620); pending {
 		t.Error("request should be cleared once the manifest exists")
 	}
-	if a := s.tr.Apps()[620]; a.State != catalog.StateQueued {
+	if a := s.tr.Apps()[620]; a.State != provider.StateQueued {
 		t.Errorf("state = %s", a.State)
 	}
 
@@ -128,7 +128,7 @@ func TestTrackerInstallLifecycle(t *testing.T) {
 	s.write(620, "Portal 2", 1026, 1000, 500)
 	s.scan(time.Second)
 	dl := s.tr.Downloads()
-	if len(dl) != 1 || dl[0].State != catalog.StateDownloading {
+	if len(dl) != 1 || dl[0].State != provider.StateDownloading {
 		t.Fatalf("downloads = %+v", dl)
 	}
 	p := dl[0].Progress
@@ -138,7 +138,7 @@ func TestTrackerInstallLifecycle(t *testing.T) {
 
 	// Stalled for a long time: back to queued, speed 0.
 	s.scan(25 * time.Second)
-	if a := s.tr.Apps()[620]; a.State != catalog.StateQueued || a.Download.Progress.SpeedBps != 0 {
+	if a := s.tr.Apps()[620]; a.State != provider.StateQueued || a.Download.Progress.SpeedBps != 0 {
 		t.Errorf("stalled: state=%s progress=%+v", a.State, a.Download.Progress)
 	}
 
@@ -156,10 +156,10 @@ func TestTrackerInstallLifecycle(t *testing.T) {
 func TestTrackerUninstall(t *testing.T) {
 	s := newSim(t, []string{"570"})
 	d := s.tr.Request(570, "Dota 2", true)
-	if d.State != catalog.StateUninstalling {
+	if d.State != provider.StateUninstalling {
 		t.Errorf("state = %s", d.State)
 	}
-	if dl := s.tr.Downloads(); len(dl) != 1 || dl[0].State != catalog.StateUninstalling {
+	if dl := s.tr.Downloads(); len(dl) != 1 || dl[0].State != provider.StateUninstalling {
 		t.Fatalf("downloads = %+v", dl)
 	}
 	s.in.RemoveManifest(t, s.in.Root, 570)
@@ -211,7 +211,7 @@ func TestTrackerSecondLibrary(t *testing.T) {
 		t.Errorf("libs = %+v", libs)
 	}
 	// Hades (1026, counters set but static) is queued; Stardew is paused.
-	if apps[1145360].State != catalog.StateQueued || apps[413150].State != catalog.StatePaused {
+	if apps[1145360].State != provider.StateQueued || apps[413150].State != provider.StatePaused {
 		t.Errorf("states: %s %s", apps[1145360].State, apps[413150].State)
 	}
 	if len(tr.Downloads()) != 2 {

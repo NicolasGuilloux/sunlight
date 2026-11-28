@@ -1,0 +1,286 @@
+// Package provider defines the model exposed by the API (games, downloads,
+// libraries, launch plans) and the Provider interface implemented by each
+// source of games: Steam today, emulators and other stores later.
+//
+// A provider must list games. Everything else is optional and declared by
+// implementing one of the capability interfaces below (Launcher, Installer,
+// MetadataSource). The Registry combines the providers, adds shared artwork
+// (SteamGridDB) and exposes what each one supports.
+package provider
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Provider is a source of games.
+type Provider interface {
+	// ID is the short identifier used in URLs ("/v1/games/steam/570").
+	// Lowercase letters, digits and dashes.
+	ID() string
+	// Name is the display name ("Steam").
+	Name() string
+	Games(ctx context.Context, opts ListOptions) ([]Game, error)
+	Game(ctx context.Context, id string) (Game, error)
+	// Status returns provider-specific diagnostics for /v1/system.
+	Status(ctx context.Context) any
+}
+
+// Launcher is implemented by providers that can start a game.
+//
+// The provider does not start the game itself: it describes how to start it
+// (LaunchPlan), and the plan runs wherever Sunshine runs `sunlight launch`,
+// next to the display the stream captures. That is a different container from
+// the Sunlight server in the steam-headless sidecar setup, hence the plan.
+type Launcher interface {
+	// LaunchPlan returns how to start game id fullscreen. env holds what
+	// Sunshine passed to the launch command (client resolution, fps, HDR...)
+	// so the provider can adapt the command line. Errors: ErrNotFound,
+	// ErrNotInstalled, ErrInvalidID.
+	LaunchPlan(ctx context.Context, id string, env SunshineEnv) (LaunchPlan, error)
+}
+
+// Installer is implemented by providers that can install games.
+type Installer interface {
+	Install(ctx context.Context, id string) (Download, error)
+	Uninstall(ctx context.Context, id string) error
+	Downloads() []Download
+	Libraries(ctx context.Context) ([]Library, error)
+}
+
+// MetadataSource is implemented by providers that know more about a game
+// than its name: description, genres, developers, screenshots...
+type MetadataSource interface {
+	// Details returns the metadata in lang (ISO 639-1, e.g. "fr"), falling
+	// back to English when the source has no translation.
+	Details(ctx context.Context, id, lang string) (Details, error)
+}
+
+// Runner is implemented by providers with a background job (download
+// tracking, file watching). Run blocks until ctx is cancelled.
+type Runner interface {
+	Run(ctx context.Context)
+}
+
+// Capabilities says what a provider supports. Derived from the interfaces it
+// implements; see CapabilitiesOf.
+type Capabilities struct {
+	Launch   bool `json:"launch"`
+	Stop     bool `json:"stop"`
+	Install  bool `json:"install"`
+	Metadata bool `json:"metadata"`
+	Artwork  bool `json:"artwork"`
+	// Edit: games can be added, changed and removed (custom providers).
+	Edit bool `json:"edit"`
+}
+
+// CapabilitiesOf inspects p. Stopping is part of launching: the runner that
+// started a game knows how to stop it.
+func CapabilitiesOf(p Provider) Capabilities {
+	_, launch := p.(Launcher)
+	_, install := p.(Installer)
+	_, meta := p.(MetadataSource)
+	ed, edit := p.(interface{ Editable() bool })
+	return Capabilities{Launch: launch, Stop: launch, Install: install, Metadata: meta, Edit: edit && ed.Editable()}
+}
+
+// ListOptions tunes Games.
+type ListOptions struct {
+	Refresh bool // bypass caches (e.g. re-query the owned games API)
+}
+
+// ---------------------------------------------------------------------------
+// Games
+
+// State is the lifecycle state of a game on this machine.
+type State string
+
+const (
+	StateNotInstalled   State = "not_installed"
+	StateInstalled      State = "installed"
+	StateRequested      State = "install_requested" // command sent, waiting for the store client to react
+	StateQueued         State = "queued"
+	StateDownloading    State = "downloading"
+	StatePaused         State = "paused"
+	StateUpdateRequired State = "update_required"
+	StateUninstalling   State = "uninstalling"
+)
+
+// Active reports whether the state belongs in the downloads list.
+func (s State) Active() bool {
+	switch s {
+	case StateRequested, StateQueued, StateDownloading, StatePaused, StateUninstalling:
+		return true
+	}
+	return false
+}
+
+// Artwork holds the images of a game: public URLs, or absolute paths of
+// local files, which the API serves under
+// /v1/games/{provider}/{id}/artwork/{kind}.
+type Artwork struct {
+	Portrait string `json:"portrait,omitempty"` // 600x900 library capsule
+	Hero     string `json:"hero,omitempty"`     // wide library background
+	Logo     string `json:"logo,omitempty"`     // transparent logo
+	Header   string `json:"header,omitempty"`   // 460x215 store header
+	Icon     string `json:"icon,omitempty"`     // square icon
+}
+
+// Merge returns a with its empty fields taken from fallback.
+func (a Artwork) Merge(fallback Artwork) Artwork {
+	pick := func(x, y string) string {
+		if x != "" {
+			return x
+		}
+		return y
+	}
+	return Artwork{
+		Portrait: pick(a.Portrait, fallback.Portrait),
+		Hero:     pick(a.Hero, fallback.Hero),
+		Logo:     pick(a.Logo, fallback.Logo),
+		Header:   pick(a.Header, fallback.Header),
+		Icon:     pick(a.Icon, fallback.Icon),
+	}
+}
+
+// Empty reports whether no image is set.
+func (a Artwork) Empty() bool { return a == Artwork{} }
+
+// Progress describes a running download.
+type Progress struct {
+	BytesDownloaded int64   `json:"bytes_downloaded"`
+	BytesTotal      int64   `json:"bytes_total"`
+	BytesStaged     int64   `json:"bytes_staged,omitempty"`
+	BytesToStage    int64   `json:"bytes_to_stage,omitempty"`
+	Percent         float64 `json:"percent"`
+	SpeedBps        float64 `json:"speed_bps"`             // bytes per second, smoothed
+	ETASeconds      int64   `json:"eta_seconds,omitempty"` // 0 when unknown
+}
+
+// Game is one entry of the merged library.
+type Game struct {
+	Provider        string     `json:"provider"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Installed       bool       `json:"installed"`
+	Owned           bool       `json:"owned"`
+	State           State      `json:"state"`
+	Running         bool       `json:"running,omitempty"`
+	SizeOnDisk      int64      `json:"size_on_disk,omitempty"`
+	InstallDir      string     `json:"install_dir,omitempty"`
+	Library         string     `json:"library,omitempty"`
+	BuildID         string     `json:"build_id,omitempty"`
+	LastPlayed      *time.Time `json:"last_played,omitempty"`
+	LastUpdated     *time.Time `json:"last_updated,omitempty"`
+	PlaytimeMinutes int64      `json:"playtime_minutes,omitempty"`
+	Artwork         Artwork    `json:"artwork"`
+	Progress        *Progress  `json:"progress,omitempty"`
+	// SteamAppID links any game to its Steam app (Steam games, but also an
+	// emulated port that exists on Steam). It gives SteamGridDB an exact
+	// match; without it, artwork is looked up by name.
+	SteamAppID uint32 `json:"steam_appid,omitempty"`
+	// IGDBID pins the IGDB game used for metadata (otherwise searched by
+	// name).
+	IGDBID uint64 `json:"igdb_id,omitempty"`
+	// Platform is the system the game runs on for emulators ("snes", "ps2").
+	Platform string `json:"platform,omitempty"`
+	// Categories say what kind of game it is, for grouping a library:
+	// genres such as "Action" or "RPG". Tags are finer labels: features
+	// ("Single-player", "Full controller support") and the user's own
+	// groups ("Favorites", a Steam collection). Both are provided by the
+	// provider, in its default language, and may fill in over time (see
+	// events.MetadataUpdated).
+	Categories []string `json:"categories,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	// Editable: the game was added by hand (custom provider) and can be
+	// changed or removed.
+	Editable bool `json:"editable,omitempty"`
+	// Details is filled by GET /v1/games/{provider}/{id} only.
+	Details *Details `json:"details,omitempty"`
+}
+
+// Details is the descriptive metadata of a game.
+type Details struct {
+	ShortDescription  string    `json:"short_description,omitempty"`
+	Description       string    `json:"description,omitempty"`      // plain text
+	DescriptionHTML   string    `json:"description_html,omitempty"` // as provided by the source
+	Developers        []string  `json:"developers,omitempty"`
+	Publishers        []string  `json:"publishers,omitempty"`
+	Genres            []string  `json:"genres,omitempty"`
+	Features          []string  `json:"features,omitempty"`     // "Single-player", "Full controller support"...
+	ReleaseDate       string    `json:"release_date,omitempty"` // as displayed by the source
+	ComingSoon        bool      `json:"coming_soon,omitempty"`
+	Website           string    `json:"website,omitempty"`
+	RequiredAge       int       `json:"required_age,omitempty"`
+	ControllerSupport string    `json:"controller_support,omitempty"` // "full", "partial"
+	Platforms         []string  `json:"platforms,omitempty"`          // "windows", "linux", "mac"
+	Metacritic        *Score    `json:"metacritic,omitempty"`
+	Rating            int       `json:"rating,omitempty"` // 0-100, from the metadata source (IGDB)
+	Languages         string    `json:"languages,omitempty"`
+	Screenshots       []Media   `json:"screenshots,omitempty"`
+	Movies            []Movie   `json:"movies,omitempty"`
+	Source            string    `json:"source"`        // "steam-store", "igdb", "custom", joined with "+" when merged
+	URL               string    `json:"url,omitempty"` // page of the game at the source
+	Language          string    `json:"language"`
+	FetchedAt         time.Time `json:"fetched_at"`
+}
+
+// Score is a review score.
+type Score struct {
+	Score int    `json:"score"`
+	URL   string `json:"url,omitempty"`
+}
+
+// Media is an image with its thumbnail.
+type Media struct {
+	Thumbnail string `json:"thumbnail,omitempty"`
+	Full      string `json:"full"`
+}
+
+// Movie is a trailer.
+type Movie struct {
+	Name      string `json:"name,omitempty"`
+	Thumbnail string `json:"thumbnail,omitempty"`
+	MP4       string `json:"mp4,omitempty"`
+	WebM      string `json:"webm,omitempty"`
+	HLS       string `json:"hls,omitempty"`
+	YouTube   string `json:"youtube,omitempty"` // video id, when the source only has YouTube
+}
+
+// Download is an active or queued operation.
+type Download struct {
+	Provider    string    `json:"provider"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	State       State     `json:"state"`
+	Progress    Progress  `json:"progress"`
+	RequestedAt time.Time `json:"requested_at,omitzero"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	// Hint is a human-readable note, e.g. when the store client seems to wait
+	// for a confirmation on the PC.
+	Hint string `json:"hint,omitempty"`
+}
+
+// Library is a place where games are installed.
+type Library struct {
+	Provider   string `json:"provider"`
+	Path       string `json:"path"`
+	Label      string `json:"label,omitempty"`
+	TotalBytes int64  `json:"total_bytes,omitempty"`
+	FreeBytes  int64  `json:"free_bytes,omitempty"`
+	Games      int    `json:"games"`
+	Error      string `json:"error,omitempty"`
+}
+
+// Errors shared by providers, mapped to HTTP statuses by the API.
+var (
+	ErrNotFound         = errors.New("game not found")
+	ErrInvalidID        = errors.New("invalid game id")
+	ErrAlreadyInstalled = errors.New("game already installed")
+	ErrNotInstalled     = errors.New("game not installed")
+	ErrBusy             = errors.New("an operation is already running for this game")
+	ErrUnavailable      = errors.New("provider client unavailable")
+	ErrNotSupported     = errors.New("not supported by this provider")
+	ErrNotRunning       = errors.New("game not running")
+)

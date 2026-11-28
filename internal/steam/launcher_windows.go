@@ -44,3 +44,6 @@ func newPipeLauncher(LauncherConfig) (*pipeLauncher, error) {
 func (p *pipeLauncher) Name() string                       { return "pipe" }
 func (p *pipeLauncher) available() bool                    { return false }
 func (p *pipeLauncher) Open(context.Context, string) error { return ErrNoLauncher }
+
+// defaultClientCmd is the client command written in launch plans.
+func defaultClientCmd(root string) string { return steamExe(root) }

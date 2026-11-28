@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
 
 // Tracker polls the library folders and appmanifest files, derives download
@@ -55,7 +55,7 @@ type fileStamp struct {
 
 type trackedApp struct {
 	m          AppManifest
-	state      catalog.State
+	state      provider.State
 	speed      float64   // smoothed bytes/s
 	lastBytes  int64     // BytesDownloaded at lastChange
 	lastChange time.Time // when the counters last moved
@@ -216,34 +216,34 @@ func (t *Tracker) Scan() error {
 			a.lastChange = now
 		}
 		state := m.State()
-		if (state == catalog.StateQueued || state == catalog.StateUpdateRequired) &&
+		if (state == provider.StateQueued || state == provider.StateUpdateRequired) &&
 			m.BytesToDownload > 0 && (moved || (a.speed > 0 && now.Sub(a.lastChange) < t.StallAfter)) {
-			state = catalog.StateDownloading
+			state = provider.StateDownloading
 		}
-		if state != catalog.StateDownloading || now.Sub(a.lastChange) >= t.StallAfter {
+		if state != provider.StateDownloading || now.Sub(a.lastChange) >= t.StallAfter {
 			a.speed = 0
 		}
 		a.state = state
 
-		ref := events.GameRef{Store: StoreName, ID: strconv.FormatUint(uint64(id), 10), Name: m.Name}
+		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: m.Name}
 		req := t.requests[id]
 		installReq := req != nil && !req.uninstall
 		switch {
 		case existed && prevState != state:
 			pub(events.DownloadState, events.StateChange{GameRef: ref, From: string(prevState), To: string(state)})
 		case !existed && state.Active():
-			pub(events.DownloadState, events.StateChange{GameRef: ref, From: string(catalog.StateNotInstalled), To: string(state)})
+			pub(events.DownloadState, events.StateChange{GameRef: ref, From: string(provider.StateNotInstalled), To: string(state)})
 		}
 		if moved {
 			pub(events.DownloadProgress, t.download(a))
 		}
-		if state == catalog.StateInstalled && ((existed && prevState != catalog.StateInstalled) || (!existed && installReq)) {
+		if state == provider.StateInstalled && ((existed && prevState != provider.StateInstalled) || (!existed && installReq)) {
 			pub(events.InstallFinished, ref)
 			changed = true
 		}
 		// The client reacted to an install request: from now on the manifest
 		// drives the state.
-		if installReq && state != catalog.StateNotInstalled {
+		if installReq && state != provider.StateNotInstalled {
 			t.Log.Info("steam picked up install", "appid", id, "name", m.Name, "state", state)
 			delete(t.requests, id)
 		}
@@ -254,7 +254,7 @@ func (t *Tracker) Scan() error {
 		}
 		delete(t.apps, id)
 		changed = true
-		ref := events.GameRef{Store: StoreName, ID: strconv.FormatUint(uint64(id), 10), Name: a.m.Name}
+		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: a.m.Name}
 		pub(events.UninstallFinished, ref)
 		if req := t.requests[id]; req != nil && req.uninstall {
 			delete(t.requests, id)
@@ -264,7 +264,7 @@ func (t *Tracker) Scan() error {
 	// Requests still waiting for the client.
 	for id, req := range t.requests {
 		age := now.Sub(req.at)
-		ref := events.GameRef{Store: StoreName, ID: strconv.FormatUint(uint64(id), 10), Name: req.name}
+		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: req.name}
 		switch {
 		case age >= t.RequestTTL:
 			delete(t.requests, id)
@@ -290,17 +290,17 @@ func (t *Tracker) Scan() error {
 
 const attentionHint = "No reaction from Steam yet: the client may be showing a dialog that needs a click on the PC."
 
-func (t *Tracker) requestDownload(req *request) catalog.Download {
-	d := catalog.Download{
-		Store:       StoreName,
+func (t *Tracker) requestDownload(req *request) provider.Download {
+	d := provider.Download{
+		Provider:    ProviderID,
 		ID:          strconv.FormatUint(uint64(req.appid), 10),
 		Name:        req.name,
-		State:       catalog.StateRequested,
+		State:       provider.StateRequested,
 		RequestedAt: req.at,
 		UpdatedAt:   req.at,
 	}
 	if req.uninstall {
-		d.State = catalog.StateUninstalling
+		d.State = provider.StateUninstalling
 	}
 	if req.attention {
 		d.Hint = attentionHint
@@ -308,14 +308,14 @@ func (t *Tracker) requestDownload(req *request) catalog.Download {
 	return d
 }
 
-func (t *Tracker) download(a *trackedApp) catalog.Download {
+func (t *Tracker) download(a *trackedApp) provider.Download {
 	p := a.m.Progress()
 	p.SpeedBps = a.speed
 	if a.speed > 0 && p.BytesTotal > p.BytesDownloaded {
 		p.ETASeconds = int64(float64(p.BytesTotal-p.BytesDownloaded) / a.speed)
 	}
-	d := catalog.Download{
-		Store:     StoreName,
+	d := provider.Download{
+		Provider:  ProviderID,
 		ID:        strconv.FormatUint(uint64(a.m.AppID), 10),
 		Name:      a.m.Name,
 		State:     a.state,
@@ -327,15 +327,15 @@ func (t *Tracker) download(a *trackedApp) catalog.Download {
 		if req.attention {
 			d.Hint = attentionHint
 		}
-		if req.uninstall && d.State != catalog.StateUninstalling {
-			d.State = catalog.StateUninstalling
+		if req.uninstall && d.State != provider.StateUninstalling {
+			d.State = provider.StateUninstalling
 		}
 	}
 	return d
 }
 
 // Request records that an install or uninstall was sent to the client.
-func (t *Tracker) Request(appid uint32, name string, uninstall bool) catalog.Download {
+func (t *Tracker) Request(appid uint32, name string, uninstall bool) provider.Download {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.defaults()
@@ -348,12 +348,12 @@ func (t *Tracker) Request(appid uint32, name string, uninstall bool) catalog.Dow
 }
 
 // Pending returns the open request for appid, if any.
-func (t *Tracker) Pending(appid uint32) (catalog.Download, bool) {
+func (t *Tracker) Pending(appid uint32) (provider.Download, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	req := t.requests[appid]
 	if req == nil {
-		return catalog.Download{}, false
+		return provider.Download{}, false
 	}
 	if a := t.apps[appid]; a != nil {
 		return t.download(a), true
@@ -362,10 +362,10 @@ func (t *Tracker) Pending(appid uint32) (catalog.Download, bool) {
 }
 
 // Downloads lists active operations, newest request first then by name.
-func (t *Tracker) Downloads() []catalog.Download {
+func (t *Tracker) Downloads() []provider.Download {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	var out []catalog.Download
+	var out []provider.Download
 	for id, a := range t.apps {
 		req := t.requests[id]
 		if a.state.Active() || (req != nil && req.uninstall) {
@@ -389,8 +389,8 @@ func (t *Tracker) Downloads() []catalog.Download {
 // AppSnapshot is the tracker's view of one installed (or installing) app.
 type AppSnapshot struct {
 	Manifest AppManifest
-	State    catalog.State
-	Download *catalog.Download // set when active
+	State    provider.State
+	Download *provider.Download // set when active
 }
 
 // Apps returns the apps that have a manifest.

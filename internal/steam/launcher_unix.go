@@ -74,3 +74,6 @@ func (p *pipeLauncher) Open(_ context.Context, uri string) error {
 	}
 	return nil
 }
+
+// defaultClientCmd is the client command written in launch plans.
+func defaultClientCmd(string) string { return "steam" }

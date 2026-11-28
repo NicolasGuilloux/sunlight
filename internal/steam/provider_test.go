@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/steam/steamtest"
 )
 
@@ -43,7 +43,7 @@ func ownedServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func newTestStore(t *testing.T, withAPI bool) (*Store, *fakeLauncher, steamtest.Install) {
+func newTestProvider(t *testing.T, withAPI bool) (*Provider, *fakeLauncher, steamtest.Install) {
 	in := steamtest.New(t, []string{"570", "228980", "1493710"}, []string{"1145360"})
 	in.Root, _ = filepath.EvalSymlinks(in.Root) // FindRoot resolves symlinks (/var -> /private/var on macOS)
 	copyFile(t, "testdata/loginusers.vdf", filepath.Join(in.Root, "config", "loginusers.vdf"))
@@ -63,8 +63,8 @@ func newTestStore(t *testing.T, withAPI bool) (*Store, *fakeLauncher, steamtest.
 }
 
 func TestStoreGamesWithWebAPI(t *testing.T) {
-	s, _, in := newTestStore(t, true)
-	games, err := s.Games(context.Background(), catalog.ListOptions{})
+	s, _, in := newTestProvider(t, true)
+	games, err := s.Games(context.Background(), provider.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +92,8 @@ func TestStoreGamesWithWebAPI(t *testing.T) {
 }
 
 func TestStoreGamesLocalFallback(t *testing.T) {
-	s, _, _ := newTestStore(t, false)
-	games, err := s.Games(context.Background(), catalog.ListOptions{})
+	s, _, _ := newTestProvider(t, false)
+	games, err := s.Games(context.Background(), provider.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +106,9 @@ func TestStoreGamesLocalFallback(t *testing.T) {
 }
 
 func TestStoreWebAPIFailureFallsBack(t *testing.T) {
-	s, _, _ := newTestStore(t, true)
+	s, _, _ := newTestProvider(t, true)
 	s.owned.(*WebAPI).BaseURL = "http://127.0.0.1:1" // nothing listens
-	games, _ := s.Games(context.Background(), catalog.ListOptions{})
+	games, _ := s.Games(context.Background(), provider.ListOptions{})
 	if len(games) != 2 {
 		t.Errorf("games = %+v", games)
 	}
@@ -119,21 +119,21 @@ func TestStoreWebAPIFailureFallsBack(t *testing.T) {
 }
 
 func TestStoreInstall(t *testing.T) {
-	s, l, _ := newTestStore(t, true)
+	s, l, _ := newTestProvider(t, true)
 	ctx := context.Background()
 
-	if _, err := s.Install(ctx, "570"); !errors.Is(err, catalog.ErrAlreadyInstalled) {
+	if _, err := s.Install(ctx, "570"); !errors.Is(err, provider.ErrAlreadyInstalled) {
 		t.Errorf("installed game: %v", err)
 	}
-	if _, err := s.Install(ctx, "abc"); !errors.Is(err, catalog.ErrInvalidID) {
+	if _, err := s.Install(ctx, "abc"); !errors.Is(err, provider.ErrInvalidID) {
 		t.Errorf("bad id: %v", err)
 	}
 	d, err := s.Install(ctx, "1145360") // already queued: returns current state
-	if err != nil || d.State != catalog.StateQueued {
+	if err != nil || d.State != provider.StateQueued {
 		t.Errorf("queued game: %+v %v", d, err)
 	}
 	d, err = s.Install(ctx, "620")
-	if err != nil || d.State != catalog.StateRequested || d.Name != "Portal 2" {
+	if err != nil || d.State != provider.StateRequested || d.Name != "Portal 2" {
 		t.Fatalf("install: %+v %v", d, err)
 	}
 	if _, err := s.Install(ctx, "620"); err != nil {
@@ -143,23 +143,23 @@ func TestStoreInstall(t *testing.T) {
 		t.Errorf("uris = %v", l.uris)
 	}
 	g, err := s.Game(ctx, "620")
-	if err != nil || g.State != catalog.StateRequested {
+	if err != nil || g.State != provider.StateRequested {
 		t.Errorf("game = %+v %v", g, err)
 	}
-	if _, err := s.Game(ctx, "999"); !errors.Is(err, catalog.ErrNotFound) {
+	if _, err := s.Game(ctx, "999"); !errors.Is(err, provider.ErrNotFound) {
 		t.Errorf("missing game: %v", err)
 	}
 
 	l.err = ErrNoLauncher
-	if _, err := s.Install(ctx, "999"); !errors.Is(err, catalog.ErrUnavailable) {
+	if _, err := s.Install(ctx, "999"); !errors.Is(err, provider.ErrUnavailable) {
 		t.Errorf("no launcher: %v", err)
 	}
 }
 
 func TestStoreUninstall(t *testing.T) {
-	s, l, _ := newTestStore(t, true)
+	s, l, _ := newTestProvider(t, true)
 	ctx := context.Background()
-	if err := s.Uninstall(ctx, "620"); !errors.Is(err, catalog.ErrNotInstalled) {
+	if err := s.Uninstall(ctx, "620"); !errors.Is(err, provider.ErrNotInstalled) {
 		t.Errorf("not installed: %v", err)
 	}
 	if err := s.Uninstall(ctx, "570"); err != nil {
@@ -169,13 +169,13 @@ func TestStoreUninstall(t *testing.T) {
 		t.Errorf("uris = %v", l.uris)
 	}
 	g, _ := s.Game(ctx, "570")
-	if g.State != catalog.StateUninstalling {
+	if g.State != provider.StateUninstalling {
 		t.Errorf("state = %s", g.State)
 	}
 }
 
 func TestStoreLibraries(t *testing.T) {
-	s, _, in := newTestStore(t, false)
+	s, _, in := newTestProvider(t, false)
 	libs, err := s.Libraries(context.Background())
 	if err != nil {
 		t.Fatal(err)

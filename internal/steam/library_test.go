@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/steam/steamtest"
 )
 
@@ -89,14 +89,14 @@ func TestReadAppManifests(t *testing.T) {
 	cases := []struct {
 		id        string
 		name      string
-		state     catalog.State
+		state     provider.State
 		installed bool
 		percent   float64
 	}{
-		{"570", "Dota 2", catalog.StateInstalled, true, 0},
-		{"1145360", "Hades", catalog.StateQueued, false, 50},
-		{"413150", "Stardew Valley", catalog.StatePaused, true, 40},
-		{"1091500", "Cyberpunk 2077", catalog.StateUpdateRequired, true, 0},
+		{"570", "Dota 2", provider.StateInstalled, true, 0},
+		{"1145360", "Hades", provider.StateQueued, false, 50},
+		{"413150", "Stardew Valley", provider.StatePaused, true, 40},
+		{"1091500", "Cyberpunk 2077", provider.StateUpdateRequired, true, 0},
 	}
 	for _, c := range cases {
 		m, err := ReadAppManifest(filepath.Join(steamtest.Fixtures(), "appmanifest_"+c.id+".acf"))
@@ -121,17 +121,17 @@ func TestParseAppManifestErrors(t *testing.T) {
 }
 
 func TestStateFlags(t *testing.T) {
-	for flags, want := range map[StateFlags]catalog.State{
-		0:                                       catalog.StateNotInstalled,
-		FlagUninstalled:                         catalog.StateNotInstalled,
-		FlagFullyInstalled:                      catalog.StateInstalled,
-		FlagFullyInstalled | FlagAppRunning:     catalog.StateInstalled,
-		FlagUpdateRequired | FlagFullyInstalled: catalog.StateUpdateRequired,
-		FlagUpdateRequired | FlagUpdateStarted:  catalog.StateQueued,
-		FlagUpdateRequired | FlagUpdateStarted | FlagDownloading:   catalog.StateDownloading,
-		FlagUpdateRequired | FlagUpdateRunning:                     catalog.StateDownloading,
-		FlagFullyInstalled | FlagUpdateRequired | FlagUpdatePaused: catalog.StatePaused,
-		FlagFullyInstalled | FlagUninstalling:                      catalog.StateUninstalling,
+	for flags, want := range map[StateFlags]provider.State{
+		0:                                       provider.StateNotInstalled,
+		FlagUninstalled:                         provider.StateNotInstalled,
+		FlagFullyInstalled:                      provider.StateInstalled,
+		FlagFullyInstalled | FlagAppRunning:     provider.StateInstalled,
+		FlagUpdateRequired | FlagFullyInstalled: provider.StateUpdateRequired,
+		FlagUpdateRequired | FlagUpdateStarted:  provider.StateQueued,
+		FlagUpdateRequired | FlagUpdateStarted | FlagDownloading:   provider.StateDownloading,
+		FlagUpdateRequired | FlagUpdateRunning:                     provider.StateDownloading,
+		FlagFullyInstalled | FlagUpdateRequired | FlagUpdatePaused: provider.StatePaused,
+		FlagFullyInstalled | FlagUninstalling:                      provider.StateUninstalling,
 	} {
 		if got := flags.State(); got != want {
 			t.Errorf("%d (%s) -> %s, want %s", flags, flags, got, want)

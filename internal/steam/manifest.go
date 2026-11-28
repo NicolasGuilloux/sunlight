@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/vdf"
 )
 
@@ -110,14 +110,14 @@ func ManifestPath(library string, appid uint32) string {
 // Installed reports whether the game files are fully present.
 func (m AppManifest) Installed() bool { return m.StateFlags.Has(FlagFullyInstalled) }
 
-// State derives the catalog state from the flags alone. The tracker refines
+// State derives the provider state from the flags alone. The tracker refines
 // it with download activity (byte counters moving) since Steam does not
 // always persist the "downloading" bits to disk.
-func (m AppManifest) State() catalog.State { return m.StateFlags.State() }
+func (m AppManifest) State() provider.State { return m.StateFlags.State() }
 
 // Progress returns the download counters of the manifest.
-func (m AppManifest) Progress() catalog.Progress {
-	p := catalog.Progress{
+func (m AppManifest) Progress() provider.Progress {
+	p := provider.Progress{
 		BytesDownloaded: m.BytesDownloaded,
 		BytesTotal:      m.BytesToDownload,
 		BytesStaged:     m.BytesStaged,

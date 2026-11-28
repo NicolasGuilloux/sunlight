@@ -1,0 +1,271 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"time"
+
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
+)
+
+// Runner executes launch plans on this machine.
+type Runner struct {
+	Log *slog.Logger
+	// Poll is the process check period (default 1 s).
+	Poll time.Duration
+	// Grace is how long a stop waits after the polite request before
+	// killing (default 10 s).
+	Grace time.Duration
+	// StartTimeout is the default wait for WatchSteam games (default 3 min).
+	StartTimeout time.Duration
+	// EndConfirm is how many polls in a row must find no process before a
+	// WatchSteam game counts as ended (default 3), so a launcher handing over
+	// to the game is not taken for an exit.
+	EndConfirm int
+
+	finder finder // platform default when nil (tests replace it)
+}
+
+// Result says how a game ended.
+type Result struct {
+	Reason   string // "exited" or "stopped"
+	ExitCode int
+}
+
+// finder locates the processes of a game started by another program (Steam).
+type finder interface {
+	find(w provider.Watch) (alive bool, pids []int, err error)
+	// terminate asks the processes to quit, or kills them when force is set.
+	terminate(pids []int, force bool)
+}
+
+func (r *Runner) defaults() {
+	if r.Log == nil {
+		r.Log = slog.Default()
+	}
+	if r.Poll == 0 {
+		r.Poll = time.Second
+	}
+	if r.Grace == 0 {
+		r.Grace = 10 * time.Second
+	}
+	if r.StartTimeout == 0 {
+		r.StartTimeout = 3 * time.Minute
+	}
+	if r.EndConfirm == 0 {
+		r.EndConfirm = 3
+	}
+	if r.finder == nil {
+		r.finder = platformFinder{}
+	}
+}
+
+// ErrStartTimeout means the game processes never appeared.
+var ErrStartTimeout = errors.New("the game did not start in time")
+
+// Run starts the plan and blocks until the game ends, or until stop is
+// closed, in which case it stops the game first. started is called once the
+// game runs, with a pid when one is known.
+func (r *Runner) Run(plan provider.LaunchPlan, started func(pid int), stop <-chan struct{}) (Result, error) {
+	r.defaults()
+	switch plan.Watch.Kind {
+	case provider.WatchSteam:
+		return r.runWatched(plan, started, stop)
+	case provider.WatchProcess, "":
+		return r.runProcess(plan, started, stop)
+	}
+	return Result{}, fmt.Errorf("unknown watch kind %q", plan.Watch.Kind)
+}
+
+func (r *Runner) command(plan provider.LaunchPlan) (*exec.Cmd, error) {
+	if len(plan.Command) == 0 {
+		return nil, errors.New("launch plan has no command")
+	}
+	cmd := exec.Command(plan.Command[0], plan.Command[1:]...)
+	cmd.Env = append(os.Environ(), plan.Env...)
+	cmd.Dir = plan.Dir
+	if plan.Detach {
+		detach(cmd)
+	} else if plan.Watch.Kind == provider.WatchProcess || plan.Watch.Kind == "" {
+		ownGroup(cmd)
+	}
+	return cmd, nil
+}
+
+// runProcess: the game is the command itself.
+func (r *Runner) runProcess(plan provider.LaunchPlan, started func(int), stop <-chan struct{}) (Result, error) {
+	cmd, err := r.command(plan)
+	if err != nil {
+		return Result{}, err
+	}
+	// Our stdout/stderr go to Sunshine's log, which is where game output belongs.
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return Result{}, fmt.Errorf("start %s: %w", plan.Command[0], err)
+	}
+	r.Log.Info("game started", "name", plan.Name, "pid", cmd.Process.Pid)
+	if started != nil {
+		started(cmd.Process.Pid)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		return Result{Reason: "exited", ExitCode: exitCode(err)}, nil
+	case <-stop:
+		r.Log.Info("stopping game", "name", plan.Name, "pid", cmd.Process.Pid)
+		terminateProcess(cmd.Process, false)
+		select {
+		case <-exited:
+		case <-time.After(r.Grace):
+			terminateProcess(cmd.Process, true)
+			<-exited
+		}
+		return Result{Reason: "stopped"}, nil
+	}
+}
+
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	if err != nil {
+		return -1
+	}
+	return 0
+}
+
+// runWatched: the command hands the game to another program and returns; the
+// game is followed through its processes.
+func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-chan struct{}) (Result, error) {
+	w := plan.Watch
+	alive, pids, err := r.finder.find(w)
+	if err != nil {
+		return Result{}, err
+	}
+	if alive {
+		r.Log.Info("game already running, attaching", "name", plan.Name)
+	} else {
+		if len(plan.Command) > 0 {
+			cmd, err := r.command(plan)
+			if err != nil {
+				return Result{}, err
+			}
+			if err := cmd.Start(); err != nil {
+				return Result{}, fmt.Errorf("start %s: %w", plan.Command[0], err)
+			}
+			go cmd.Wait() // reap; the command itself is not the game
+		}
+		timeout := w.StartTimeout.Duration()
+		if timeout <= 0 {
+			timeout = r.StartTimeout
+		}
+		deadline := time.After(timeout)
+		tick := time.NewTicker(r.Poll)
+	wait:
+		for {
+			select {
+			case <-stop:
+				tick.Stop()
+				r.stopWatched(w)
+				return Result{Reason: "stopped"}, nil
+			case <-deadline:
+				tick.Stop()
+				return Result{}, fmt.Errorf("%w (%s, waited %s)", ErrStartTimeout, plan.Name, timeout)
+			case <-tick.C:
+				if alive, pids, err = r.finder.find(w); err != nil {
+					r.Log.Debug("find game processes", "err", err)
+				} else if alive {
+					break wait
+				}
+			}
+		}
+		tick.Stop()
+	}
+	pid := 0
+	if len(pids) > 0 {
+		pid = pids[0]
+	}
+	r.Log.Info("game running", "name", plan.Name, "pids", pids)
+	if started != nil {
+		started(pid)
+	}
+	tick := time.NewTicker(r.Poll)
+	defer tick.Stop()
+	gone := 0
+	for {
+		select {
+		case <-stop:
+			r.stopWatched(w)
+			return Result{Reason: "stopped"}, nil
+		case <-tick.C:
+			alive, _, err := r.finder.find(w)
+			if err != nil {
+				r.Log.Debug("find game processes", "err", err)
+				continue
+			}
+			if alive {
+				gone = 0
+				continue
+			}
+			if gone++; gone >= r.EndConfirm {
+				r.Log.Info("game exited", "name", plan.Name)
+				return Result{Reason: "exited"}, nil
+			}
+		}
+	}
+}
+
+// Stop stops a game described by plan when the runner that started it is
+// gone. A process game is found by its process group (Watch.PID). It
+// reports whether game processes were found.
+func (r *Runner) Stop(plan provider.LaunchPlan) (bool, error) {
+	r.defaults()
+	if plan.Watch.Kind != provider.WatchSteam {
+		pid := plan.Watch.PID
+		if pid <= 0 || !groupAlive(pid) {
+			return false, nil
+		}
+		r.Log.Info("stopping orphaned game", "name", plan.Name, "pid", pid)
+		signalGroup(pid, false)
+		deadline := time.Now().Add(r.Grace)
+		for time.Now().Before(deadline) {
+			time.Sleep(r.Poll / 2)
+			if !groupAlive(pid) {
+				return true, nil
+			}
+		}
+		signalGroup(pid, true)
+		return true, nil
+	}
+	alive, _, err := r.finder.find(plan.Watch)
+	if err != nil || !alive {
+		return false, err
+	}
+	r.stopWatched(plan.Watch)
+	return true, nil
+}
+
+func (r *Runner) stopWatched(w provider.Watch) {
+	alive, pids, err := r.finder.find(w)
+	if err != nil || !alive {
+		return
+	}
+	r.Log.Info("stopping game processes", "pids", pids)
+	r.finder.terminate(pids, false)
+	deadline := time.Now().Add(r.Grace)
+	for time.Now().Before(deadline) {
+		time.Sleep(r.Poll / 2)
+		if alive, _, err := r.finder.find(w); err == nil && !alive {
+			return
+		}
+	}
+	if _, pids, err := r.finder.find(w); err == nil && len(pids) > 0 {
+		r.Log.Warn("game did not quit, killing it", "pids", pids)
+		r.finder.terminate(pids, true)
+	}
+}

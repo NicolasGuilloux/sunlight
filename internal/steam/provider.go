@@ -14,13 +14,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/sysinfo"
 )
 
-// StoreName is the store identifier used in the API ("/v1/games/steam/570").
-const StoreName = "steam"
+// ProviderID is the provider identifier used in the API ("/v1/games/steam/570").
+const ProviderID = "steam"
 
 // Config configures the Steam store.
 type Config struct {
@@ -35,10 +35,35 @@ type Config struct {
 	HTTPClient *http.Client
 	// CDNBase is the artwork CDN, default https://cdn.cloudflare.steamstatic.com/steam/apps
 	CDNBase string
+
+	// ClientCmd is the Steam client command written in launch plans. The
+	// plan runs next to Sunshine, so this is the command as seen there.
+	// Default "steam" (Linux) or the registry SteamExe (Windows).
+	ClientCmd string
+	// LaunchArgs is an optional argument template added to every game
+	// launch (`steam -applaunch <appid> <args>`), with the placeholders of
+	// provider.ExpandArgs, e.g. "-fullscreen -w {width} -h {height}".
+	LaunchArgs string
+	// StartTimeout is how long a launch waits for the game processes.
+	StartTimeout time.Duration
+	// StoreAPIBase is the Steam store API, default https://store.steampowered.com/api
+	StoreAPIBase string
+	// Cache stores metadata responses; nil disables caching.
+	Cache Cache
+	// DetailsTTL is how long store metadata is cached, default 7 days.
+	DetailsTTL time.Duration
+	// Language of the categories and tags in game lists (ISO 639-1),
+	// default "en".
+	Language string
+	// BackgroundDetails is the pause between two background store
+	// requests filling categories and tags (default 1.5 s); negative
+	// disables the background fetch.
+	BackgroundDetails time.Duration
 }
 
-// Store implements catalog.Store for Steam.
-type Store struct {
+// Provider implements provider.Provider for Steam: listing, install,
+// launch plans and metadata from the Steam store.
+type Provider struct {
 	cfg     Config
 	tracker *Tracker
 	owned   OwnedSource
@@ -50,10 +75,13 @@ type Store struct {
 	ownedAt    time.Time
 	ownedErr   error
 	ownedKind  string
+
+	tagOnce sync.Once
+	tags    *tagState
 }
 
-// New creates the store. The Steam root must exist.
-func New(cfg Config) (*Store, error) {
+// New creates the provider. The Steam root must exist.
+func New(cfg Config) (*Provider, error) {
 	root, err := FindRoot(cfg.Root)
 	if err != nil {
 		return nil, err
@@ -68,10 +96,28 @@ func New(cfg Config) (*Store, error) {
 	if cfg.CDNBase == "" {
 		cfg.CDNBase = "https://cdn.cloudflare.steamstatic.com/steam/apps"
 	}
+	if cfg.StoreAPIBase == "" {
+		cfg.StoreAPIBase = "https://store.steampowered.com/api"
+	}
+	if cfg.DetailsTTL == 0 {
+		cfg.DetailsTTL = 7 * 24 * time.Hour
+	}
+	if cfg.StartTimeout == 0 {
+		cfg.StartTimeout = 3 * time.Minute
+	}
+	if cfg.Language == "" {
+		cfg.Language = "en"
+	}
+	if cfg.ClientCmd == "" {
+		cfg.ClientCmd = defaultClientCmd(root)
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: 15 * time.Second}
+	}
 	if cfg.Launcher == nil {
 		return nil, errors.New("steam: a launcher is required")
 	}
-	s := &Store{cfg: cfg, log: cfg.Log}
+	s := &Provider{cfg: cfg, log: cfg.Log}
 	s.tracker = &Tracker{Root: root, PathMap: cfg.PathMap, Events: cfg.Events, Log: cfg.Log}
 	s.local = &LocalOwned{Root: root, SteamID64: cfg.SteamID64, Installed: s.tracker.Manifests}
 	s.owned = s.local
@@ -92,17 +138,27 @@ func New(cfg Config) (*Store, error) {
 }
 
 // Tracker exposes the download tracker (tests, diagnostics).
-func (s *Store) Tracker() *Tracker { return s.tracker }
+func (s *Provider) Tracker() *Tracker { return s.tracker }
 
 // Root returns the Steam root in use.
-func (s *Store) Root() string { return s.cfg.Root }
+func (s *Provider) Root() string { return s.cfg.Root }
 
-// Run polls the libraries until ctx is cancelled.
-func (s *Store) Run(ctx context.Context) { s.tracker.Run(ctx) }
+// Run polls the libraries and fetches missing store details until ctx is
+// cancelled.
+func (s *Provider) Run(ctx context.Context) {
+	if s.cfg.Cache != nil && s.cfg.BackgroundDetails >= 0 {
+		go s.runDetailsQueue(ctx)
+	}
+	s.tracker.Run(ctx)
+}
 
-func (s *Store) Name() string { return StoreName }
+func (s *Provider) ID() string   { return ProviderID }
+func (s *Provider) Name() string { return "Steam" }
 
-func (s *Store) ensureScanned() {
+// HasArtwork: Steam games come with Steam CDN artwork.
+func (s *Provider) HasArtwork() bool { return true }
+
+func (s *Provider) ensureScanned() {
 	if !s.tracker.Scanned() {
 		if err := s.tracker.Scan(); err != nil {
 			s.log.Warn("steam scan", "err", err)
@@ -112,7 +168,7 @@ func (s *Store) ensureScanned() {
 
 // ownedGames returns the cached owned list, refreshing it when stale. A Web
 // API failure falls back to the local files so the library never goes empty.
-func (s *Store) ownedGames(ctx context.Context, refresh bool) ([]OwnedGame, string) {
+func (s *Provider) ownedGames(ctx context.Context, refresh bool) ([]OwnedGame, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !refresh && s.ownedCache != nil && time.Since(s.ownedAt) < s.cfg.OwnedTTL {
@@ -142,7 +198,7 @@ func (s *Store) ownedGames(ctx context.Context, refresh bool) ([]OwnedGame, stri
 }
 
 // Games merges owned games with installed manifests and download state.
-func (s *Store) Games(ctx context.Context, opts catalog.ListOptions) ([]catalog.Game, error) {
+func (s *Provider) Games(ctx context.Context, opts provider.ListOptions) ([]provider.Game, error) {
 	s.ensureScanned()
 	if opts.Refresh {
 		if err := s.tracker.Scan(); err != nil {
@@ -152,7 +208,7 @@ func (s *Store) Games(ctx context.Context, opts catalog.ListOptions) ([]catalog.
 	apps := s.tracker.Apps()
 	owned, ownedKind := s.ownedGames(ctx, opts.Refresh)
 
-	byID := map[uint32]*catalog.Game{}
+	byID := map[uint32]*provider.Game{}
 	for _, o := range owned {
 		if looksLikeTool(o.AppID, o.Name) {
 			continue
@@ -181,7 +237,7 @@ func (s *Store) Games(ctx context.Context, opts catalog.ListOptions) ([]catalog.
 	for id := range byID {
 		if d, ok := s.tracker.Pending(id); ok {
 			g := byID[id]
-			if !g.Installed || d.State == catalog.StateUninstalling {
+			if !g.Installed || d.State == provider.StateUninstalling {
 				g.State = d.State
 				p := d.Progress
 				g.Progress = &p
@@ -189,8 +245,13 @@ func (s *Store) Games(ctx context.Context, opts catalog.ListOptions) ([]catalog.
 		}
 	}
 
-	out := make([]catalog.Game, 0, len(byID))
+	list := make([]*provider.Game, 0, len(byID))
 	for _, g := range byID {
+		list = append(list, g)
+	}
+	s.classify(list, func(id uint32) bool { g := byID[id]; return g != nil && g.Installed })
+	out := make([]provider.Game, 0, len(byID))
+	for _, g := range list {
 		out = append(out, *g)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -203,17 +264,18 @@ func (s *Store) Games(ctx context.Context, opts catalog.ListOptions) ([]catalog.
 	return out, nil
 }
 
-func (s *Store) baseGame(id uint32, name string) catalog.Game {
+func (s *Provider) baseGame(id uint32, name string) provider.Game {
 	if name == "" {
 		name = fmt.Sprintf("Steam app %d", id)
 	}
 	base := fmt.Sprintf("%s/%d/", s.cfg.CDNBase, id)
-	return catalog.Game{
-		Store: StoreName,
-		ID:    strconv.FormatUint(uint64(id), 10),
-		Name:  name,
-		State: catalog.StateNotInstalled,
-		Artwork: catalog.Artwork{
+	return provider.Game{
+		Provider:   ProviderID,
+		ID:         strconv.FormatUint(uint64(id), 10),
+		Name:       name,
+		State:      provider.StateNotInstalled,
+		SteamAppID: id,
+		Artwork: provider.Artwork{
 			Portrait: base + "library_600x900.jpg",
 			Hero:     base + "library_hero.jpg",
 			Logo:     base + "logo.png",
@@ -222,7 +284,7 @@ func (s *Store) baseGame(id uint32, name string) catalog.Game {
 	}
 }
 
-func (s *Store) applyApp(g *catalog.Game, a AppSnapshot) {
+func (s *Provider) applyApp(g *provider.Game, a AppSnapshot) {
 	m := a.Manifest
 	if g.Name == "" || strings.HasPrefix(g.Name, "Steam app ") {
 		g.Name = m.Name
@@ -278,20 +340,20 @@ func looksLikeTool(id uint32, name string) bool {
 func parseAppID(id string) (uint32, error) {
 	v, err := strconv.ParseUint(id, 10, 32)
 	if err != nil || v == 0 {
-		return 0, catalog.ErrInvalidID
+		return 0, provider.ErrInvalidID
 	}
 	return uint32(v), nil
 }
 
 // Game returns one game.
-func (s *Store) Game(ctx context.Context, id string) (catalog.Game, error) {
+func (s *Provider) Game(ctx context.Context, id string) (provider.Game, error) {
 	appid, err := parseAppID(id)
 	if err != nil {
-		return catalog.Game{}, err
+		return provider.Game{}, err
 	}
-	games, err := s.Games(ctx, catalog.ListOptions{})
+	games, err := s.Games(ctx, provider.ListOptions{})
 	if err != nil {
-		return catalog.Game{}, err
+		return provider.Game{}, err
 	}
 	want := strconv.FormatUint(uint64(appid), 10)
 	for _, g := range games {
@@ -299,35 +361,35 @@ func (s *Store) Game(ctx context.Context, id string) (catalog.Game, error) {
 			return g, nil
 		}
 	}
-	return catalog.Game{}, catalog.ErrNotFound
+	return provider.Game{}, provider.ErrNotFound
 }
 
 // Install asks the client to install appid and starts tracking it. Calling it
 // again while the install is pending or running returns the current state.
-func (s *Store) Install(ctx context.Context, id string) (catalog.Download, error) {
+func (s *Provider) Install(ctx context.Context, id string) (provider.Download, error) {
 	appid, err := parseAppID(id)
 	if err != nil {
-		return catalog.Download{}, err
+		return provider.Download{}, err
 	}
 	s.ensureScanned()
 	if a, ok := s.tracker.Apps()[appid]; ok {
 		switch {
 		case a.Download != nil:
 			return *a.Download, nil
-		case a.State == catalog.StateInstalled:
-			return catalog.Download{}, catalog.ErrAlreadyInstalled
+		case a.State == provider.StateInstalled:
+			return provider.Download{}, provider.ErrAlreadyInstalled
 		}
 		// update_required: steam://install also starts the update.
 	}
-	if d, ok := s.tracker.Pending(appid); ok && d.State != catalog.StateUninstalling {
+	if d, ok := s.tracker.Pending(appid); ok && d.State != provider.StateUninstalling {
 		return d, nil
 	}
 	name := s.nameOf(ctx, appid)
 	if err := s.cfg.Launcher.Open(ctx, InstallURI(appid)); err != nil {
 		if errors.Is(err, ErrNoLauncher) {
-			return catalog.Download{}, fmt.Errorf("%w: %v", catalog.ErrUnavailable, err)
+			return provider.Download{}, fmt.Errorf("%w: %v", provider.ErrUnavailable, err)
 		}
-		return catalog.Download{}, err
+		return provider.Download{}, err
 	}
 	s.log.Info("install requested", "appid", appid, "name", name, "launcher", s.cfg.Launcher.Name())
 	d := s.tracker.Request(appid, name, false)
@@ -337,7 +399,7 @@ func (s *Store) Install(ctx context.Context, id string) (catalog.Download, error
 
 // Uninstall asks the client to uninstall appid. The client normally asks for a
 // confirmation; see LauncherConfig.ConfirmCmd.
-func (s *Store) Uninstall(ctx context.Context, id string) error {
+func (s *Provider) Uninstall(ctx context.Context, id string) error {
 	appid, err := parseAppID(id)
 	if err != nil {
 		return err
@@ -345,24 +407,24 @@ func (s *Store) Uninstall(ctx context.Context, id string) error {
 	s.ensureScanned()
 	a, ok := s.tracker.Apps()[appid]
 	if !ok {
-		return catalog.ErrNotInstalled
+		return provider.ErrNotInstalled
 	}
-	if a.Download != nil && a.State != catalog.StatePaused && a.State != catalog.StateQueued {
-		return catalog.ErrBusy
+	if a.Download != nil && a.State != provider.StatePaused && a.State != provider.StateQueued {
+		return provider.ErrBusy
 	}
 	if err := s.cfg.Launcher.Open(ctx, UninstallURI(appid)); err != nil {
 		if errors.Is(err, ErrNoLauncher) {
-			return fmt.Errorf("%w: %v", catalog.ErrUnavailable, err)
+			return fmt.Errorf("%w: %v", provider.ErrUnavailable, err)
 		}
 		return err
 	}
 	s.log.Info("uninstall requested", "appid", appid, "name", a.Manifest.Name)
 	s.tracker.Request(appid, a.Manifest.Name, true)
-	s.cfg.Events.Publish(events.UninstallRequested, events.GameRef{Store: StoreName, ID: id, Name: a.Manifest.Name})
+	s.cfg.Events.Publish(events.UninstallRequested, events.GameRef{Provider: ProviderID, ID: id, Name: a.Manifest.Name})
 	return nil
 }
 
-func (s *Store) nameOf(ctx context.Context, appid uint32) string {
+func (s *Provider) nameOf(ctx context.Context, appid uint32) string {
 	owned, _ := s.ownedGames(ctx, false)
 	for _, o := range owned {
 		if o.AppID == appid {
@@ -373,19 +435,19 @@ func (s *Store) nameOf(ctx context.Context, appid uint32) string {
 }
 
 // Downloads lists active operations.
-func (s *Store) Downloads() []catalog.Download { return s.tracker.Downloads() }
+func (s *Provider) Downloads() []provider.Download { return s.tracker.Downloads() }
 
 // Libraries lists library folders with disk usage.
-func (s *Store) Libraries(ctx context.Context) ([]catalog.Library, error) {
+func (s *Provider) Libraries(ctx context.Context) ([]provider.Library, error) {
 	s.ensureScanned()
 	libs, _ := s.tracker.Libraries()
 	counts := map[string]int{}
 	for _, a := range s.tracker.Apps() {
 		counts[a.Manifest.Library]++
 	}
-	out := make([]catalog.Library, 0, len(libs))
+	out := make([]provider.Library, 0, len(libs))
 	for _, l := range libs {
-		cl := catalog.Library{Store: StoreName, Path: l.Path, Label: l.Label, Games: counts[l.Path]}
+		cl := provider.Library{Provider: ProviderID, Path: l.Path, Label: l.Label, Games: counts[l.Path]}
 		if du, err := sysinfo.Disk(l.Path); err == nil {
 			cl.TotalBytes, cl.FreeBytes = du.TotalBytes, du.FreeBytes
 		} else {
@@ -407,7 +469,7 @@ type Status struct {
 	ClientPID   int    `json:"client_pid,omitempty"`
 }
 
-func (s *Store) Status(ctx context.Context) any {
+func (s *Provider) Status(ctx context.Context) any {
 	owned, _ := s.ownedGames(ctx, false)
 	s.mu.Lock()
 	st := Status{
