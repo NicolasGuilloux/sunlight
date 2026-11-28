@@ -1,0 +1,16 @@
+# Build output
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Local runtime state (certificates, tokens) when running from the repo
+/data/
+/.sunlight/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
