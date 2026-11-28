@@ -329,8 +329,13 @@ type Library struct {
 	Label      string `json:"label,omitempty"`
 	TotalBytes int64  `json:"total_bytes,omitempty"`
 	FreeBytes  int64  `json:"free_bytes,omitempty"`
-	Games      int    `json:"games"`
-	Error      string `json:"error,omitempty"`
+	// UsedBytes is the size of the games installed in this library (not
+	// the whole disk); DiskID groups libraries on the same disk, whose
+	// total and free bytes are then the same.
+	UsedBytes int64  `json:"used_bytes,omitempty"`
+	DiskID    string `json:"disk_id,omitempty"`
+	Games     int    `json:"games"`
+	Error     string `json:"error,omitempty"`
 }
 
 // Errors shared by providers, mapped to HTTP statuses by the API.

@@ -132,6 +132,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/downloads", s.authed(s.handleDownloads))
 	mux.Handle("GET /v1/events", s.authed(s.handleEvents))
 	mux.Handle("GET /v1/system", s.authed(s.handleSystem))
+	mux.Handle("GET /v1/libraries", s.authed(s.handleLibraries))
 	if s.Web != nil {
 		// Web UI: static files, login, and the administration a paired
 		// device cannot do (pairings, devices, logs, settings).
@@ -439,6 +440,7 @@ var Features = []string{
 	"unpair",           // DELETE /v1/pair
 	"release_date_iso", // details.release_date_iso and details.release_year
 	"activity",         // play history: game.activity, GET /v1/activity, activity.updated, /v1/games sort, limit, played, state
+	"libraries",        // GET /v1/libraries, libraries used_bytes and disk_id
 	"marks",            // favorite and hidden: game.favorite, game.hidden, POST|DELETE .../favorite and .../hidden, marks.updated, /v1/games favorite and hidden filters
 }
 
@@ -897,6 +899,44 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"uptime_seconds": int64(time.Since(s.started).Seconds()),
 		"libraries":      s.Providers.Libraries(r.Context()),
 		"providers":      providers,
+	})
+}
+
+// Disk is a filesystem holding one or more libraries.
+type Disk struct {
+	ID         string   `json:"id"`
+	TotalBytes int64    `json:"total_bytes"`
+	FreeBytes  int64    `json:"free_bytes"`
+	UsedBytes  int64    `json:"used_bytes"` // by the games of its libraries
+	Libraries  []string `json:"libraries"`
+}
+
+// handleLibraries lists the install locations with their disk space, and
+// the disks once each (several libraries can share a disk).
+func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
+	libs := s.Providers.Libraries(r.Context())
+	disks := []Disk{}
+	index := map[string]int{}
+	var total, free, used int64
+	for _, l := range libs {
+		if l.DiskID == "" {
+			continue
+		}
+		i, ok := index[l.DiskID]
+		if !ok {
+			i = len(disks)
+			index[l.DiskID] = i
+			disks = append(disks, Disk{ID: l.DiskID, TotalBytes: l.TotalBytes, FreeBytes: l.FreeBytes})
+			total += l.TotalBytes
+			free += l.FreeBytes
+		}
+		disks[i].UsedBytes += l.UsedBytes
+		disks[i].Libraries = append(disks[i].Libraries, l.Path)
+		used += l.UsedBytes
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"libraries": libs, "disks": disks,
+		"total_bytes": total, "free_bytes": free, "used_bytes": used,
 	})
 }
 

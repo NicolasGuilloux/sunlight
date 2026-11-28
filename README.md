@@ -306,6 +306,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/downloads` | token | `{"downloads": [...]}`: requested, queued, downloading, paused, uninstalling. |
 | `GET /v1/events` | token | Server-Sent Events, see below. |
 | `GET /v1/games/{provider}/{id}/artwork/{kind}` | token | Local artwork of a custom game (`portrait`, `hero`, `logo`, `header`, `icon`); games carry this URL instead of the file path. |
+| `GET /v1/libraries` | token | Install locations and disk space, lighter than `/v1/system`: `{"libraries": [...], "disks": [...], "total_bytes", "free_bytes", "used_bytes"}`. A library has `provider`, `path`, `label`, `total_bytes` and `free_bytes` (of its disk), `used_bytes` (its installed games), `disk_id`, `games`, `error`. `disks` lists each disk once, `{"id", "total_bytes", "free_bytes", "used_bytes", "libraries": [paths]}`, and the totals add the disks up. |
 | `GET /v1/system` | token | Version, platform, uptime, libraries with free/total bytes, per-provider status (`providers.steam`: root, launcher, owned source and count, user). |
 
 A provider without a capability answers `501 not_supported`; an unknown provider `404 unknown_provider`.
@@ -317,6 +318,7 @@ A provider without a capability answers `501 not_supported`; an unknown provider
 | `unpair` | `DELETE /v1/pair`. |
 | `release_date_iso` | `details.release_date_iso` and `details.release_year`. |
 | `activity` | Play history: `activity` on games, `GET /v1/activity`, event `activity.updated`; `/v1/games` `sort`, `limit`, `played`, `state`, and `total`. |
+| `libraries` | `GET /v1/libraries`; `used_bytes` and `disk_id` on libraries (also in `/v1/system`). |
 | `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
@@ -394,6 +396,18 @@ A session:
 ```
 
 Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`.
+
+Disk space (`GET /v1/libraries`):
+
+```json
+{"libraries": [{"provider": "steam", "path": "/home/steamheadless/.local/share/Steam", "total_bytes": 500107862016,
+                "free_bytes": 120034123776, "used_bytes": 210453397504, "disk_id": "2049", "games": 12},
+               {"provider": "steam", "path": "/mnt/games/GameLibrary/Steam", "label": "Games", "total_bytes": 4000787030016,
+                "free_bytes": 1820000000000, "used_bytes": 1500000000000, "disk_id": "2065", "games": 48}],
+ "disks": [{"id": "2049", "total_bytes": 500107862016, "free_bytes": 120034123776, "used_bytes": 210453397504,
+            "libraries": ["/home/steamheadless/.local/share/Steam"]}, {"id": "2065", "...": "..."}],
+ "total_bytes": 4500894892032, "free_bytes": 1940034123776, "used_bytes": 1710453397504}
+```
 
 A play history entry (`GET /v1/activity`, `activity.updated`):
 

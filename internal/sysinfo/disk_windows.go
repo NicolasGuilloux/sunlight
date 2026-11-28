@@ -1,6 +1,11 @@
 package sysinfo
 
-import "golang.org/x/sys/windows"
+import (
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/windows"
+)
 
 // Disk returns the size and free space of the volume holding path.
 func Disk(path string) (DiskUsage, error) {
@@ -12,5 +17,9 @@ func Disk(path string) (DiskUsage, error) {
 	if err := windows.GetDiskFreeSpaceEx(p, &free, &total, &totalFree); err != nil {
 		return DiskUsage{}, err
 	}
-	return DiskUsage{TotalBytes: int64(total), FreeBytes: int64(free)}, nil
+	id := path
+	if abs, err := filepath.Abs(path); err == nil {
+		id = abs
+	}
+	return DiskUsage{TotalBytes: int64(total), FreeBytes: int64(free), ID: strings.ToUpper(filepath.VolumeName(id))}, nil
 }

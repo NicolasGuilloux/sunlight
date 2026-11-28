@@ -479,14 +479,16 @@ func (s *Provider) Libraries(ctx context.Context) ([]provider.Library, error) {
 	s.ensureScanned()
 	libs, _ := s.tracker.Libraries()
 	counts := map[string]int{}
+	used := map[string]int64{}
 	for _, a := range s.tracker.Apps() {
 		counts[a.Manifest.Library]++
+		used[a.Manifest.Library] += a.Manifest.SizeOnDisk
 	}
 	out := make([]provider.Library, 0, len(libs))
 	for _, l := range libs {
-		cl := provider.Library{Provider: ProviderID, Path: l.Path, Label: l.Label, Games: counts[l.Path]}
+		cl := provider.Library{Provider: ProviderID, Path: l.Path, Label: l.Label, Games: counts[l.Path], UsedBytes: used[l.Path]}
 		if du, err := sysinfo.Disk(l.Path); err == nil {
-			cl.TotalBytes, cl.FreeBytes = du.TotalBytes, du.FreeBytes
+			cl.TotalBytes, cl.FreeBytes, cl.DiskID = du.TotalBytes, du.FreeBytes, du.ID
 		} else {
 			cl.Error = err.Error()
 		}
