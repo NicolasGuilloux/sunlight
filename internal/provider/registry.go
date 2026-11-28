@@ -548,6 +548,42 @@ func (r *Registry) Installer(providerID string) (Installer, error) {
 	return in, nil
 }
 
+// Canceller returns the cancel capability of a provider.
+func (r *Registry) Canceller(providerID string) (Canceller, error) {
+	return capability[Canceller](r, providerID, "cancel installs")
+}
+
+// Pauser returns the pause/resume capability of a provider.
+func (r *Registry) Pauser(providerID string) (Pauser, error) {
+	return capability[Pauser](r, providerID, "pause downloads")
+}
+
+// Updater returns the update capability of a provider.
+func (r *Registry) Updater(providerID string) (Updater, error) {
+	return capability[Updater](r, providerID, "start updates")
+}
+
+// LibraryInstaller returns the install-to-library capability of a provider.
+func (r *Registry) LibraryInstaller(providerID string) (LibraryInstaller, error) {
+	return capability[LibraryInstaller](r, providerID, "install into a chosen library")
+}
+
+// capability returns provider providerID as T, which must come with
+// Installer (download control only makes sense for installers).
+func capability[T any](r *Registry, providerID, what string) (T, error) {
+	var zero T
+	p, ok := r.Get(providerID)
+	if !ok {
+		return zero, fmt.Errorf("%w: %q", ErrUnknownProvider, providerID)
+	}
+	_, install := p.(Installer)
+	c, ok := p.(T)
+	if !ok || !install {
+		return zero, fmt.Errorf("%w: %s cannot %s", ErrNotSupported, p.Name(), what)
+	}
+	return c, nil
+}
+
 // Plan builds the launch plan of a game, filling the identity fields.
 func (r *Registry) Plan(ctx context.Context, providerID, id string, env SunshineEnv) (LaunchPlan, error) {
 	l, err := r.Launcher(providerID)

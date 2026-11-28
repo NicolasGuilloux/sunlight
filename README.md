@@ -249,7 +249,7 @@ Saving the definition keeps only what you set; every field you leave out keeps i
 
 ## AI assistants (MCP)
 
-Sunlight is an [MCP](https://modelcontextprotocol.io/) server. An assistant can check the status, list, start and stop games, install them, add games by hand, write, preview and save custom providers, browse folders for ROMs, and read the logs. Tools: `get_status`, `list_games`, `get_game`, `launch_game`, `stop_game`, `list_sessions`, `install_game`, `uninstall_game`, `list_providers`, `get_provider`, `provider_format` (the full definition reference, with examples), `preview_provider`, `save_provider`, `delete_provider`, `save_game`, `delete_game`, `list_files`, `read_logs`, `get_settings`, `set_service_keys` (SteamGridDB and IGDB keys the user gives).
+Sunlight is an [MCP](https://modelcontextprotocol.io/) server. An assistant can check the status, list, start and stop games, install them, add games by hand, write, preview and save custom providers, browse folders for ROMs, and read the logs. Tools: `get_status`, `list_games`, `get_game`, `launch_game`, `stop_game`, `list_sessions`, `install_game`, `uninstall_game`, `cancel_install`, `list_providers`, `get_provider`, `provider_format` (the full definition reference, with examples), `preview_provider`, `save_provider`, `delete_provider`, `save_game`, `delete_game`, `list_files`, `read_logs`, `get_settings`, `set_service_keys` (SteamGridDB and IGDB keys the user gives).
 
 - **On the PC, or over SSH** (no token: it uses the local admin API through `admin.json`):
   ```sh
@@ -284,14 +284,17 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 
 | Method & path | Auth | Description |
 | --- | --- | --- |
-| `GET /v1/info` | none | Name, server id, version, API version, provider ids, certificate fingerprint, Sunshine id, `paired` (true if the sent token is valid). |
+| `GET /v1/info` | none | Name, server id, version, API version, `features` (see below), provider ids, certificate fingerprint, Sunshine id, `paired` (true if the sent token is valid). |
 | `POST /v1/pair` | none | Start pairing (`202`). |
 | `GET /v1/pair/{id}` | none | `pending`, or `approved` with the token (once). |
-| `GET /v1/providers` | token | `{"providers": [{"id", "name", "capabilities": {"launch", "stop", "install", "metadata", "artwork", "edit"}}]}`. `edit`: games can be added and changed through `/v1/manage/providers`. |
+| `GET /v1/providers` | token | `{"providers": [{"id", "name", "capabilities": {"launch", "stop", "install", "metadata", "artwork", "edit", "cancel", "pause", "update", "install_library"}}]}`. `edit`: games can be added and changed through `/v1/manage/providers`. `cancel`, `pause` (pause and resume), `update` and `install_library` (install `{"library"}`) say which download actions the provider supports, so clients can grey out the others. |
 | `GET /v1/games` | token | `{"games": [...]}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
 | `GET /v1/categories` | token | `{"categories": [{"name", "count"}], "tags": [...]}` for the games matching the same query as `/v1/games`, most used first. |
 | `GET /v1/games/{provider}/{id}` | token | One game with `details` (metadata) and resolved artwork. Query: `lang=fr` (else `Accept-Language`, else `--language`), `details=false`. |
-| `POST /v1/games/{provider}/{id}/install` | token | `202` with a download. `409 already_installed`, `503 provider_unavailable` when the client cannot be reached. Idempotent while pending. |
+| `POST /v1/games/{provider}/{id}/install` | token | `202` with a download. Optional body `{"library": "<path from /v1/system libraries>"}` (providers with `install_library` only, otherwise `501 not_supported`; `400 unknown_library`). `409 already_installed`, `503 provider_unavailable` when the client cannot be reached. Idempotent while pending. |
+| `POST /v1/games/{provider}/{id}/cancel` | token | `202` with the download as it is after the cancel: `not_installed` when the request was dropped, `uninstalling` while the store client removes a partial download. Cancels an install that is `install_requested`, `queued`, `downloading` or `paused`; `409 not_downloading` otherwise (`409 busy` for the update of an installed Steam game, which would uninstall it); `501 not_supported` without the `cancel` capability. Idempotent while cancelling. |
+| `POST /v1/games/{provider}/{id}/pause`, `.../resume` | token | `202` with the download. Providers with the `pause` capability only (none today: Steam has no documented command for it), `501 not_supported` otherwise. |
+| `POST /v1/games/{provider}/{id}/update` | token | `202` with the download, for a game in `update_required`. Providers with the `update` capability only (none today), `501 not_supported` otherwise. |
 | `POST /v1/games/{provider}/{id}/uninstall` | token | `202`. `409 not_installed` / `busy`. |
 | `POST /v1/games/{provider}/{id}/launch` | token | `202` `{"pending": {...}, "sunshine_app": "Sunlight"}`: queues the game for `sunlight launch`; then start a stream of that Sunshine app. `409 not_installed` / `busy`. |
 | `POST /v1/games/{provider}/{id}/stop` | token | `200` `{"stopped": n}`. `409 not_running`. |
@@ -302,6 +305,19 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/system` | token | Version, platform, uptime, libraries with free/total bytes, per-provider status (`providers.steam`: root, launcher, owned source and count, user). |
 
 A provider without a capability answers `501 not_supported`; an unknown provider `404 unknown_provider`.
+
+`api_version` only changes when something is renamed or removed. Additions are backward compatible (new endpoints, new optional fields, new event types) and listed in `features` of `/v1/info`, so a client can check for one before using it:
+
+| Feature | Adds |
+| --- | --- |
+| `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
+
+```json
+POST /v1/games/steam/1145360/cancel
+202 {"provider": "steam", "id": "1145360", "name": "Hades", "state": "uninstalling",
+     "progress": {"bytes_downloaded": 5617283945, "bytes_total": 11234567890, "percent": 50, "speed_bps": 0},
+     "requested_at": "2026-11-28T18:00:00Z", "updated_at": "2026-11-28T18:00:00Z"}
+```
 
 Every `token` endpoint also accepts a web UI session (cookie). The web UI uses these extra endpoints, which accept only a web session, never a bearer token:
 
@@ -381,6 +397,7 @@ Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game refere
 | `download.progress` | Download (sent when the byte counters move). |
 | `install.finished`, `uninstall.requested`, `uninstall.finished` | `{provider, id, name}`. |
 | `install.expired` | Request without a reaction after 15 minutes. |
+| `install.cancelled` | `{provider, id, name}`: an install was cancelled through the API. Sent at once when a request Steam had not picked up is dropped, and when the partial download has disappeared otherwise (no `uninstall.finished` then). |
 | `library.changed` | none: refetch `/v1/games`. |
 | `artwork.updated` | `{provider, id, name, artwork}`: SteamGridDB artwork found; refetch the game. |
 | `metadata.updated` | `{provider, id}`: categories or tags of a game changed; refetch it (or `/v1/games`). |
@@ -410,6 +427,7 @@ Security: the password is stored as PBKDF2-SHA256 (600,000 iterations). A login 
 
 - `steam steam://install/<appid>` through the agent on steam-headless: the init.d location, the user the script runs as, `DISPLAY`.
 - Whether the install and uninstall dialogs appear, their window titles, and a working `--confirm-cmd`.
+- Cancel: `steam://uninstall/<appid>` on a game that is downloading, queued or paused stops the download and removes the partial files (assumed; the API reports `uninstalling` until the manifest disappears). Steam has no documented URI to pause, resume or update a download, or to choose the library of an install, so the Steam provider does not advertise `pause`, `update` nor `install_library`.
 - `pipe` mode: does the client accept a bare `steam://...` line on `~/.steam/steam.pipe`?
 - How often Steam rewrites the appmanifest during a download (it decides how smooth the progress is), and the `StateFlags` values seen during download, pause, update and uninstall.
 - `appinfo.vdf` parsing on a current client (v29 format, tested on synthetic files only).

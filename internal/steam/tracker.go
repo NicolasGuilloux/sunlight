@@ -65,6 +65,7 @@ type trackedApp struct {
 type request struct {
 	appid     uint32
 	uninstall bool
+	cancel    bool // uninstall sent to cancel an install (install.cancelled when done)
 	name      string
 	at        time.Time
 	attention bool
@@ -255,8 +256,13 @@ func (t *Tracker) Scan() error {
 		delete(t.apps, id)
 		changed = true
 		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: a.m.Name}
-		pub(events.UninstallFinished, ref)
-		if req := t.requests[id]; req != nil && req.uninstall {
+		req := t.requests[id]
+		if req != nil && req.cancel {
+			pub(events.InstallCancelled, ref)
+		} else {
+			pub(events.UninstallFinished, ref)
+		}
+		if req != nil && req.uninstall {
 			delete(t.requests, id)
 		}
 	}
@@ -345,6 +351,54 @@ func (t *Tracker) Request(appid uint32, name string, uninstall bool) provider.Do
 		return t.download(a)
 	}
 	return t.requestDownload(req)
+}
+
+// RequestCancel records that an uninstall was sent to cancel the install of
+// appid: when its manifest disappears, InstallCancelled is published instead
+// of UninstallFinished.
+func (t *Tracker) RequestCancel(appid uint32, name string) provider.Download {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.defaults()
+	req := &request{appid: appid, name: name, uninstall: true, cancel: true, at: t.now()}
+	t.requests[appid] = req
+	if a := t.apps[appid]; a != nil {
+		return t.download(a)
+	}
+	return t.requestDownload(req)
+}
+
+// DropRequest forgets an install request the client has not picked up yet
+// (no manifest). It reports whether there was one.
+func (t *Tracker) DropRequest(appid uint32) (provider.Download, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.defaults()
+	req := t.requests[appid]
+	if req == nil || req.uninstall {
+		return provider.Download{}, false
+	}
+	if _, ok := t.apps[appid]; ok {
+		return provider.Download{}, false
+	}
+	delete(t.requests, appid)
+	d := t.requestDownload(req)
+	d.State, d.Hint, d.UpdatedAt = provider.StateNotInstalled, "", t.now()
+	return d, true
+}
+
+// cancelling reports whether a cancel uninstall is pending for appid.
+func (t *Tracker) cancelling(appid uint32) (provider.Download, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	req := t.requests[appid]
+	if req == nil || !req.cancel {
+		return provider.Download{}, false
+	}
+	if a := t.apps[appid]; a != nil {
+		return t.download(a), true
+	}
+	return t.requestDownload(req), true
 }
 
 // Pending returns the open request for appid, if any.

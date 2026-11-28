@@ -424,6 +424,43 @@ func (s *Provider) Uninstall(ctx context.Context, id string) error {
 	return nil
 }
 
+// Cancel cancels an install. A request Steam has not picked up yet (no
+// manifest) is simply dropped. A download in progress, queued or paused is
+// cancelled by asking the client to uninstall the game, which removes the
+// partial files (the client may ask for a confirmation, like any uninstall).
+// An update of an installed game is not cancelled: that would uninstall it.
+func (s *Provider) Cancel(ctx context.Context, id string) (provider.Download, error) {
+	appid, err := parseAppID(id)
+	if err != nil {
+		return provider.Download{}, err
+	}
+	s.ensureScanned()
+	if d, ok := s.tracker.DropRequest(appid); ok {
+		s.log.Info("install request cancelled", "appid", appid, "name", d.Name)
+		s.cfg.Events.Publish(events.InstallCancelled, events.GameRef{Provider: ProviderID, ID: id, Name: d.Name})
+		return d, nil
+	}
+	if d, ok := s.tracker.cancelling(appid); ok {
+		return d, nil // already cancelling
+	}
+	a, ok := s.tracker.Apps()[appid]
+	if !ok || a.Download == nil || a.State == provider.StateUninstalling {
+		return provider.Download{}, provider.ErrNotDownloading
+	}
+	if a.Manifest.Installed() {
+		return provider.Download{}, fmt.Errorf("%w: cancelling the update of an installed game would uninstall it; pause it in Steam instead", provider.ErrBusy)
+	}
+	if err := s.cfg.Launcher.Open(ctx, UninstallURI(appid)); err != nil {
+		if errors.Is(err, ErrNoLauncher) {
+			return provider.Download{}, fmt.Errorf("%w: %v", provider.ErrUnavailable, err)
+		}
+		return provider.Download{}, err
+	}
+	s.log.Info("install cancel requested (uninstall of the partial download)", "appid", appid, "name", a.Manifest.Name)
+	d := s.tracker.RequestCancel(appid, a.Manifest.Name)
+	return d, nil
+}
+
 func (s *Provider) nameOf(ctx context.Context, appid uint32) string {
 	owned, _ := s.ownedGames(ctx, false)
 	for _, o := range owned {

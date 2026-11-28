@@ -49,6 +49,33 @@ type Installer interface {
 	Libraries(ctx context.Context) ([]Library, error)
 }
 
+// Canceller is implemented by installers that can cancel an install that is
+// requested, queued, downloading or paused. Cancel returns the download as it
+// is after the cancel (state not_installed when the request was simply
+// dropped, uninstalling while the store client removes a partial download).
+// Errors: ErrNotDownloading when nothing is pending or active for the game.
+type Canceller interface {
+	Cancel(ctx context.Context, id string) (Download, error)
+}
+
+// Pauser is implemented by installers that can pause and resume a download.
+type Pauser interface {
+	Pause(ctx context.Context, id string) (Download, error)
+	Resume(ctx context.Context, id string) (Download, error)
+}
+
+// Updater is implemented by installers that can start the update of a game
+// in state update_required.
+type Updater interface {
+	Update(ctx context.Context, id string) (Download, error)
+}
+
+// LibraryInstaller is implemented by installers that can install a game into
+// a chosen library (a Library.Path).
+type LibraryInstaller interface {
+	InstallTo(ctx context.Context, id, library string) (Download, error)
+}
+
 // MetadataSource is implemented by providers that know more about a game
 // than its name: description, genres, developers, screenshots...
 type MetadataSource interface {
@@ -73,6 +100,12 @@ type Capabilities struct {
 	Artwork  bool `json:"artwork"`
 	// Edit: games can be added, changed and removed (custom providers).
 	Edit bool `json:"edit"`
+	// Download control (Canceller, Pauser, Updater, LibraryInstaller).
+	// Pause covers both pause and resume.
+	Cancel         bool `json:"cancel"`
+	Pause          bool `json:"pause"`
+	Update         bool `json:"update"`
+	InstallLibrary bool `json:"install_library"`
 }
 
 // CapabilitiesOf inspects p. Stopping is part of launching: the runner that
@@ -82,7 +115,12 @@ func CapabilitiesOf(p Provider) Capabilities {
 	_, install := p.(Installer)
 	_, meta := p.(MetadataSource)
 	ed, edit := p.(interface{ Editable() bool })
-	return Capabilities{Launch: launch, Stop: launch, Install: install, Metadata: meta, Edit: edit && ed.Editable()}
+	_, cancel := p.(Canceller)
+	_, pause := p.(Pauser)
+	_, update := p.(Updater)
+	_, lib := p.(LibraryInstaller)
+	return Capabilities{Launch: launch, Stop: launch, Install: install, Metadata: meta, Edit: edit && ed.Editable(),
+		Cancel: install && cancel, Pause: install && pause, Update: install && update, InstallLibrary: install && lib}
 }
 
 // ListOptions tunes Games.
@@ -283,4 +321,6 @@ var (
 	ErrUnavailable      = errors.New("provider client unavailable")
 	ErrNotSupported     = errors.New("not supported by this provider")
 	ErrNotRunning       = errors.New("game not running")
+	ErrNotDownloading   = errors.New("nothing to cancel: the game is not being installed")
+	ErrUnknownLibrary   = errors.New("unknown library")
 )

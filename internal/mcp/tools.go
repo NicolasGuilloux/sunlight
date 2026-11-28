@@ -103,6 +103,8 @@ func (s *Server) toolList() []tool {
 			schema: obj(map[string]any{"provider": str("provider id"), "id": str("game id")}, "provider", "id"), mutates: true, run: s.installGame},
 		{name: "uninstall_game", description: "Uninstall a game (providers with the install capability).",
 			schema: obj(map[string]any{"provider": str("provider id"), "id": str("game id")}, "provider", "id"), mutates: true, run: s.uninstallGame},
+		{name: "cancel_install", description: "Cancel an install that is requested, queued, downloading or paused (providers with the cancel capability). A Steam download is cancelled by uninstalling the partial files.",
+			schema: obj(map[string]any{"provider": str("provider id"), "id": str("game id")}, "provider", "id"), mutates: true, run: s.cancelInstall},
 		{name: "list_providers", description: "Every provider with its capabilities, plus the custom provider definitions (saved settings, effective values with type defaults, game counts, warnings) and the known definition types.",
 			schema: obj(map[string]any{}), run: s.listProviders},
 		{name: "get_provider", description: "One custom provider: its definition, effective definition, warnings and games.",
@@ -315,6 +317,18 @@ func (s *Server) uninstallGame(ctx context.Context, args json.RawMessage) (any, 
 		return nil, err
 	}
 	return map[string]any{"state": provider.StateUninstalling}, nil
+}
+
+func (s *Server) cancelInstall(ctx context.Context, args json.RawMessage) (any, error) {
+	var a gameRef
+	if err := decode(args, &a); err != nil {
+		return nil, err
+	}
+	c, err := s.Registry.Canceller(a.Provider)
+	if err != nil {
+		return nil, err
+	}
+	return c.Cancel(ctx, a.ID)
 }
 
 func (s *Server) customManager() (*custom.Manager, error) {

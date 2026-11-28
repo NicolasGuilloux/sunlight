@@ -203,3 +203,11 @@ func TestHTTP(t *testing.T) {
 		t.Errorf("GET %d", resp.StatusCode)
 	}
 }
+
+func TestCancelInstallTool(t *testing.T) {
+	s, _ := newServer(t)
+	tr := callTool(t, s, "cancel_install", map[string]any{"provider": "custom", "id": "x"})
+	if !tr.IsError || !strings.Contains(tr.Content[0].Text, "cannot cancel") {
+		t.Errorf("cancel on a provider without installs: %+v", tr)
+	}
+}

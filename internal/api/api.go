@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/NicolasGuilloux/sunlight/internal/settings"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +22,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/events"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
+	"github.com/NicolasGuilloux/sunlight/internal/settings"
 	"github.com/NicolasGuilloux/sunlight/internal/version"
 	"github.com/NicolasGuilloux/sunlight/internal/web"
 )
@@ -108,6 +109,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/games/{provider}/{id}/artwork/{kind}", s.authed(s.handleArtwork))
 	mux.Handle("POST /v1/games/{provider}/{id}/install", s.authed(s.handleInstall))
 	mux.Handle("POST /v1/games/{provider}/{id}/uninstall", s.authed(s.handleUninstall))
+	mux.Handle("POST /v1/games/{provider}/{id}/cancel", s.authed(s.handleCancel))
+	mux.Handle("POST /v1/games/{provider}/{id}/pause", s.authed(s.handlePause))
+	mux.Handle("POST /v1/games/{provider}/{id}/resume", s.authed(s.handleResume))
+	mux.Handle("POST /v1/games/{provider}/{id}/update", s.authed(s.handleUpdate))
 	mux.Handle("POST /v1/games/{provider}/{id}/launch", s.authed(s.handleLaunch))
 	mux.Handle("POST /v1/games/{provider}/{id}/stop", s.authed(s.handleStop))
 	mux.Handle("GET /v1/sessions", s.authed(s.handleSessions))
@@ -382,6 +387,10 @@ func (s *Server) providerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "busy", err.Error())
 	case errors.Is(err, provider.ErrNotRunning):
 		writeError(w, http.StatusConflict, "not_running", err.Error())
+	case errors.Is(err, provider.ErrNotDownloading):
+		writeError(w, http.StatusConflict, "not_downloading", err.Error())
+	case errors.Is(err, provider.ErrUnknownLibrary):
+		writeError(w, http.StatusBadRequest, "unknown_library", err.Error())
 	case errors.Is(err, provider.ErrNotSupported):
 		writeError(w, http.StatusNotImplemented, "not_supported", err.Error())
 	case errors.Is(err, provider.ErrUnavailable):
@@ -408,6 +417,14 @@ func decodeStrict(r *http.Request, v any, limit int64) error {
 // ---------------------------------------------------------------------------
 // Public handlers
 
+// Features lists the additions made to API version 2 since it was
+// published, so a client can tell what this server supports without a
+// version bump (api_version only changes when something is renamed or
+// removed). Never remove an entry.
+var Features = []string{
+	"cancel", // POST /v1/games/{provider}/{id}/cancel, pause/resume/update, install {"library"}, capabilities
+}
+
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	_, paired := s.Auth.Authenticate(bearer(r))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -415,6 +432,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"id":          s.Info.ID,
 		"version":     version.Version,
 		"api_version": version.APIVersion,
+		"features":    Features,
 		"providers":   s.Providers.IDs(),
 		"fingerprint": s.Info.Fingerprint,
 		"sunshine_id": s.Info.SunshineID,
@@ -568,8 +586,28 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		s.providerError(w, err)
 		return
 	}
-	s.Log.Info("install", "provider", p, "id", id, "client", clientName(r))
-	d, err := in.Install(r.Context(), id)
+	// Optional body: {"library": "<path from /v1/libraries>"}.
+	var body struct {
+		Library string `json:"library"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeBody(r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+			return
+		}
+	}
+	s.Log.Info("install", "provider", p, "id", id, "library", body.Library, "client", clientName(r))
+	var d provider.Download
+	if body.Library != "" {
+		li, lerr := s.Providers.LibraryInstaller(p)
+		if lerr != nil {
+			s.providerError(w, lerr)
+			return
+		}
+		d, err = li.InstallTo(r.Context(), id, body.Library)
+	} else {
+		d, err = in.Install(r.Context(), id)
+	}
 	if err != nil {
 		s.providerError(w, err)
 		return
@@ -590,6 +628,64 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"provider": p, "id": id, "state": provider.StateUninstalling})
+}
+
+// handleCancel cancels an install: requested, queued, downloading or paused.
+func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
+	p, id := r.PathValue("provider"), r.PathValue("id")
+	c, err := s.Providers.Canceller(p)
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	s.Log.Info("cancel install", "provider", p, "id", id, "client", clientName(r))
+	d, err := c.Cancel(r.Context(), id)
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, d)
+}
+
+func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
+	s.downloadAction(w, r, "pause", func(pa provider.Pauser) func(context.Context, string) (provider.Download, error) { return pa.Pause })
+}
+
+func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
+	s.downloadAction(w, r, "resume", func(pa provider.Pauser) func(context.Context, string) (provider.Download, error) { return pa.Resume })
+}
+
+func (s *Server) downloadAction(w http.ResponseWriter, r *http.Request, what string,
+	pick func(provider.Pauser) func(context.Context, string) (provider.Download, error)) {
+	p, id := r.PathValue("provider"), r.PathValue("id")
+	pa, err := s.Providers.Pauser(p)
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	s.Log.Info(what+" download", "provider", p, "id", id, "client", clientName(r))
+	d, err := pick(pa)(r.Context(), id)
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, d)
+}
+
+func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	p, id := r.PathValue("provider"), r.PathValue("id")
+	u, err := s.Providers.Updater(p)
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	s.Log.Info("update", "provider", p, "id", id, "client", clientName(r))
+	d, err := u.Update(r.Context(), id)
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, d)
 }
 
 // handleLaunch queues the game for the generic Sunshine app: the client then

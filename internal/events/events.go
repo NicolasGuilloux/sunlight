@@ -14,6 +14,7 @@ const (
 	InstallAttention   = "install.attention"     // data: provider.Download (store client may wait for a click)
 	InstallFinished    = "install.finished"      // data: GameRef
 	InstallExpired     = "install.expired"       // data: GameRef (no reaction from the client)
+	InstallCancelled   = "install.cancelled"     // data: GameRef (cancelled through the API)
 	UninstallRequested = "uninstall.requested"   // data: GameRef
 	UninstallFinished  = "uninstall.finished"    // data: GameRef
 	LibraryChanged     = "library.changed"       // data: GameRef or nil

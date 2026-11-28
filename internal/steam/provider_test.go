@@ -184,3 +184,76 @@ func TestStoreLibraries(t *testing.T) {
 		t.Errorf("libs = %+v", libs)
 	}
 }
+
+func TestStoreCancel(t *testing.T) {
+	s, l, in := newTestProvider(t, true)
+	ctx := context.Background()
+	evs, stop := s.cfg.Events.Subscribe(50)
+	defer stop()
+
+	if _, err := s.Cancel(ctx, "570"); !errors.Is(err, provider.ErrNotDownloading) {
+		t.Errorf("installed game: %v", err)
+	}
+	if _, err := s.Cancel(ctx, "620"); !errors.Is(err, provider.ErrNotDownloading) {
+		t.Errorf("not installed: %v", err)
+	}
+
+	// A request Steam has not picked up is dropped, no URI sent.
+	if _, err := s.Install(ctx, "620"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Cancel(ctx, "620")
+	if err != nil || d.State != provider.StateNotInstalled || d.Name != "Portal 2" {
+		t.Fatalf("cancel request: %+v %v", d, err)
+	}
+	if len(l.uris) != 1 {
+		t.Errorf("uris = %v", l.uris)
+	}
+	if g, _ := s.Game(ctx, "620"); g.State != provider.StateNotInstalled {
+		t.Errorf("state after cancel = %s", g.State)
+	}
+	if !waitEvent(evs, events.InstallCancelled, "620") {
+		t.Error("no install.cancelled for the dropped request")
+	}
+
+	// A queued download is cancelled through an uninstall.
+	d, err = s.Cancel(ctx, "1145360")
+	if err != nil || d.State != provider.StateUninstalling {
+		t.Fatalf("cancel download: %+v %v", d, err)
+	}
+	if l.uris[len(l.uris)-1] != "steam://uninstall/1145360" {
+		t.Errorf("uris = %v", l.uris)
+	}
+	if _, err := s.Cancel(ctx, "1145360"); err != nil || len(l.uris) != 2 {
+		t.Errorf("second cancel: %v, uris %v", err, l.uris)
+	}
+	in.RemoveManifest(t, in.Extra, 1145360)
+	if err := s.tracker.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if !waitEvent(evs, events.InstallCancelled, "1145360") {
+		t.Error("no install.cancelled when the partial download disappeared")
+	}
+
+	// The update of an installed game is not cancelled.
+	in.WriteManifest(t, in.Root, 440, "Team Fortress 2", int(FlagFullyInstalled|FlagUpdateRequired|FlagDownloading), 100, 10)
+	if err := s.tracker.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Cancel(ctx, "440"); !errors.Is(err, provider.ErrBusy) {
+		t.Errorf("update: %v", err)
+	}
+}
+
+func waitEvent(evs <-chan events.Event, typ, id string) bool {
+	for {
+		select {
+		case ev := <-evs:
+			if ref, ok := ev.Data.(events.GameRef); ok && ev.Type == typ && ref.ID == id {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+}
