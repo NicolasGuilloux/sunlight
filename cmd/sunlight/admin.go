@@ -149,6 +149,10 @@ func runClients(args []string) error {
 				CreatedAt      time.Time `json:"created_at"`
 				LastSeen       time.Time `json:"last_seen"`
 			} `json:"clients"`
+			Sunshine []struct {
+				ID, Name string
+				Enabled  bool
+			} `json:"sunshine_devices"`
 		}
 		if err := c.do("GET", "/v1/admin/clients", nil, &resp); err != nil {
 			return err
@@ -162,7 +166,21 @@ func runClients(args []string) error {
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", cl.ID, cl.Name, cl.Addr, cl.CreatedAt.Local().Format(time.DateTime), seen)
 		}
-		return tw.Flush()
+		// Paired in Sunshine (Moonlight): read-only, unpair them in Sunshine.
+		for _, d := range resp.Sunshine {
+			state := "Sunshine pairing"
+			if !d.Enabled {
+				state = "Sunshine pairing (disabled)"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, state, "-", "-")
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if len(resp.Sunshine) > 0 {
+			fmt.Println("\nsunshine:... devices are paired in Sunshine: unpair them in Sunshine's web UI.")
+		}
+		return nil
 	case "revoke":
 		if len(rest) != 1 {
 			return errors.New("usage: sunlight clients revoke <id>")

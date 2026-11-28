@@ -41,7 +41,9 @@ services:
       # Optional, for the complete owned games list:
       # SUNLIGHT_STEAM_API_KEY_FILE: /run/secrets/steam_api_key
       # SUNLIGHT_STEAM_ID: "7656119xxxxxxxxxx"
-      SUNLIGHT_SUNSHINE_STATE: /home/default/.config/sunshine/sunshine_state.json
+      # Sunshine pairing: Sunlight serves Sunshine's certificate and accepts
+      # the devices paired in Sunshine (read-only, from the home mount below).
+      SUNLIGHT_SUNSHINE_CONFIG: /home/default/.config/sunshine
       # Optional, artwork for every game from SteamGridDB:
       # SUNLIGHT_STEAMGRIDDB_API_KEY_FILE: /run/secrets/steamgriddb_api_key
       # Language of game descriptions (Moonshine can ask for another one):
@@ -52,6 +54,7 @@ services:
     volumes:
       - sunlight-data:/data
       - sunlight-run:/run/sunlight
+      # Read-only; includes Sunshine's config directory (.config/sunshine).
       - /opt/container-data/steam-headless/home:/home/default:ro
       - /mnt/games:/mnt/games:ro
     # secrets: [steam_api_key, steamgriddb_api_key]

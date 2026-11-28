@@ -297,7 +297,7 @@ func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("mcp token created", "name", tok.Name, "by", clientName(r))
-	writeJSON(w, http.StatusCreated, map[string]any{"token": tok, "secret": secret, "fingerprint": s.Info.Fingerprint, "http_port": s.MCPHTTPPort})
+	writeJSON(w, http.StatusCreated, map[string]any{"token": tok, "secret": secret, "fingerprint": s.fingerprint(), "http_port": s.MCPHTTPPort})
 }
 
 func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {

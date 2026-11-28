@@ -118,7 +118,10 @@ type testEnv struct {
 	admin  string
 }
 
-func newEnv(t *testing.T) *testEnv {
+func newEnv(t *testing.T) *testEnv { return newEnvWith(t, nil) }
+
+// newEnvWith lets a test set more Server fields before Handler() runs.
+func newEnvWith(t *testing.T, setup func(*Server)) *testEnv {
 	m, err := auth.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +142,9 @@ func newEnv(t *testing.T) *testEnv {
 	reg.Sessions = sessions
 	s := &Server{Providers: reg, Sessions: sessions, SunshineApp: "Sunlight", Auth: m, Events: b, AdminToken: "admin-secret",
 		Info: Info{Name: "pc", ID: m.ServerID(), Fingerprint: "ab"}, Heartbeat: 50 * time.Millisecond, Log: discardLogger()}
+	if setup != nil {
+		setup(s)
+	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	adm := httptest.NewServer(s.AdminHandler())

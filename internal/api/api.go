@@ -27,6 +27,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
+	"github.com/NicolasGuilloux/sunlight/internal/sunshine"
 	"github.com/NicolasGuilloux/sunlight/internal/version"
 	"github.com/NicolasGuilloux/sunlight/internal/web"
 )
@@ -37,6 +38,13 @@ type Info struct {
 	ID          string `json:"id"`
 	Fingerprint string `json:"fingerprint"` // SHA-256 of the TLS certificate
 	SunshineID  string `json:"sunshine_id,omitempty"`
+}
+
+// Identity is the certificate the HTTPS server presents (optional, see
+// Server.TLS): it may change at run time.
+type Identity interface {
+	Fingerprint() string // SHA-256 of the certificate DER
+	Kind() string        // "sunshine" or "sunlight"
 }
 
 // Sessions is what the API needs from the session manager.
@@ -60,9 +68,15 @@ type Server struct {
 	// `sunlight launch` (returned by the launch endpoint).
 	SunshineApp string
 	Auth        *auth.Manager
-	Events      *events.Broker
-	Log         *slog.Logger
-	Info        Info
+	// TLS is the served certificate; Info.Fingerprint is used without it.
+	TLS Identity
+	// Sunshine lists the Moonlight clients paired with Sunshine: a request
+	// whose TLS client certificate is one of them is authenticated as that
+	// device, without a token (optional).
+	Sunshine *sunshine.Devices
+	Events   *events.Broker
+	Log      *slog.Logger
+	Info     Info
 	// AdminToken guards /v1/admin (also restricted to loopback).
 	AdminToken string
 	// Allowed lists the networks allowed to connect. Empty means private,
@@ -142,7 +156,15 @@ func (s *Server) Handler() http.Handler {
 		s.Heartbeat = 15 * time.Second
 	}
 	s.started = time.Now()
-	s.revokeOnce.Do(func() { s.Auth.OnRevoke(s.closeStreams) })
+	s.revokeOnce.Do(func() {
+		s.Auth.OnRevoke(s.closeStreams)
+		if s.Sunshine != nil {
+			s.Sunshine.OnRemove(func(id string) {
+				s.Log.Info("device unpaired in Sunshine: access removed", "id", id)
+				s.closeStreams(id)
+			})
+		}
+	})
 
 	mux := http.NewServeMux()
 	// Public.
@@ -152,6 +174,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/pair", s.handleUnpair)
 	mux.HandleFunc("DELETE /v1/pair/{id}", s.handlePairCancel)
 	// Paired clients.
+	mux.Handle("GET /v1/me", s.authed(s.handleMe))
 	mux.Handle("GET /v1/providers", s.authed(s.handleProviders))
 	mux.Handle("GET /v1/games", s.authed(s.handleGames))
 	mux.Handle("GET /v1/categories", s.authed(s.handleCategories))
@@ -303,10 +326,12 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 
 type ctxKey struct{}
 
-// principal is who made a request: a paired device or a web UI session.
+// principal is who made a request: a paired device (token, or a client
+// certificate paired with Sunshine) or a web UI session.
 type principal struct {
-	client auth.Client
-	web    *web.Session
+	client   auth.Client
+	sunshine bool // client is a Sunshine-paired device ("sunshine:<uuid>")
+	web      *web.Session
 }
 
 func (p principal) name() string {
@@ -362,15 +387,42 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-// authed accepts a paired device (bearer token) or a web UI session.
+// sunshineDevice returns the Sunshine-paired device whose certificate the
+// client presented in the TLS handshake. Other certificates are ignored.
+func (s *Server) sunshineDevice(r *http.Request) (auth.Client, bool) {
+	if s.Sunshine == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return auth.Client{}, false
+	}
+	dev, ok := s.Sunshine.Lookup(r.TLS.PeerCertificates[0].Raw)
+	if !ok {
+		return auth.Client{}, false
+	}
+	return auth.Client{ID: dev.ID(), Name: dev.Name}, true
+}
+
+// device returns the paired device making the request: Sunshine pairing
+// (client certificate) first, then the bearer token.
+func (s *Server) device(r *http.Request) (principal, bool) {
+	if c, ok := s.sunshineDevice(r); ok {
+		return principal{client: c, sunshine: true}, true
+	}
+	if c, ok := s.Auth.Authenticate(bearer(r)); ok {
+		return principal{client: c}, true
+	}
+	return principal{}, false
+}
+
+// authed accepts a paired device (Sunshine client certificate or bearer
+// token) or a web UI session.
 func (s *Server) authed(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var p principal
-		if c, ok := s.Auth.Authenticate(bearer(r)); ok {
-			p.client = c
-		} else if sess, ok := s.webSession(r); ok {
-			p.web = sess
-		} else {
+		p, ok := s.device(r)
+		if !ok {
+			if sess, ok := s.webSession(r); ok {
+				p.web = sess
+			}
+		}
+		if !ok && p.web == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="sunlight"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "pair this device first (POST /v1/pair)")
 			return
@@ -490,19 +542,67 @@ var Features = []string{
 	"pair_cancel",      // DELETE /v1/pair/{id}
 }
 
+// FeatureSunshinePairing is listed in /v1/info features while Sunlight
+// serves Sunshine's certificate and can read Sunshine's paired clients: a
+// Moonlight-paired device then authenticates with its client certificate
+// (GET /v1/me, tls_source, 409 sunshine_paired on DELETE /v1/pair).
+const FeatureSunshinePairing = "sunshine_pairing"
+
+// fingerprint is the SHA-256 of the certificate served now.
+func (s *Server) fingerprint() string {
+	if s.TLS != nil {
+		return s.TLS.Fingerprint()
+	}
+	return s.Info.Fingerprint
+}
+
+func (s *Server) tlsSource() string {
+	if s.TLS != nil {
+		return s.TLS.Kind()
+	}
+	return "sunlight"
+}
+
+// sunshinePairing reports whether Sunshine-paired devices can authenticate.
+func (s *Server) sunshinePairing() bool {
+	return s.Sunshine != nil && s.tlsSource() == "sunshine" && s.Sunshine.Readable()
+}
+
+func (s *Server) features() []string {
+	out := append([]string(nil), Features...)
+	if s.sunshinePairing() {
+		out = append(out, FeatureSunshinePairing)
+	}
+	return out
+}
+
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	_, paired := s.Auth.Authenticate(bearer(r))
+	_, paired := s.device(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":        s.Info.Name,
 		"id":          s.Info.ID,
 		"version":     version.Version,
 		"api_version": version.APIVersion,
-		"features":    Features,
+		"features":    s.features(),
 		"providers":   s.Providers.IDs(),
-		"fingerprint": s.Info.Fingerprint,
+		"fingerprint": s.fingerprint(),
+		"tls_source":  s.tlsSource(),
 		"sunshine_id": s.Info.SunshineID,
 		"paired":      paired,
 	})
+}
+
+// handleMe tells a client how it is authenticated.
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	p, _ := r.Context().Value(ctxKey{}).(principal)
+	switch {
+	case p.web != nil:
+		writeJSON(w, http.StatusOK, map[string]any{"device": map[string]string{"id": "web", "name": p.name()}, "auth": "web"})
+	case p.sunshine:
+		writeJSON(w, http.StatusOK, map[string]any{"device": map[string]string{"id": p.client.ID, "name": p.client.Name}, "auth": "sunshine"})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"device": map[string]string{"id": p.client.ID, "name": p.client.Name}, "auth": "token"})
+	}
 }
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
@@ -529,7 +629,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"pair_id":     req.ID,
 		"expires_at":  req.ExpiresAt,
-		"fingerprint": s.Info.Fingerprint,
+		"fingerprint": s.fingerprint(),
 	})
 }
 
@@ -555,7 +655,7 @@ func (s *Server) handlePairStatus(w http.ResponseWriter, r *http.Request) {
 		"token":       token,
 		"client_id":   clientID,
 		"server_id":   s.Info.ID,
-		"fingerprint": s.Info.Fingerprint,
+		"fingerprint": s.fingerprint(),
 	})
 }
 
@@ -574,6 +674,10 @@ func (s *Server) handlePairCancel(w http.ResponseWriter, r *http.Request) {
 // handleUnpair lets a paired device forget itself: it revokes the token it
 // sends, and only that one (a device cannot revoke other devices).
 func (s *Server) handleUnpair(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.sunshineDevice(r); ok {
+		writeError(w, http.StatusConflict, "sunshine_paired", "this device is paired through Sunshine: unpair it in Sunshine")
+		return
+	}
 	c, ok := s.Auth.Authenticate(bearer(r))
 	if !ok {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="sunlight"`)
@@ -1154,10 +1258,34 @@ func (s *Server) handleAdminClients(w http.ResponseWriter, r *http.Request) {
 	for i := range cs {
 		cs[i].TokenHash = "" // never expose, even hashed
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"clients": cs})
+	out := map[string]any{"clients": cs}
+	// Sunshine-paired devices are listed apart: they are read-only here
+	// (unpaired in Sunshine), and older UIs only know "clients".
+	if s.Sunshine != nil {
+		devs := []sunshineDeviceView{}
+		for _, d := range s.Sunshine.List() {
+			devs = append(devs, sunshineDeviceView{ID: d.ID(), Name: d.Name, Enabled: d.Enabled, Source: "sunshine", ReadOnly: true})
+		}
+		out["sunshine_devices"] = devs
+		out["sunshine_state"] = s.Sunshine.Path()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// sunshineDeviceView is a Sunshine-paired device in the device lists.
+type sunshineDeviceView struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Enabled  bool   `json:"enabled"`
+	Source   string `json:"source"`
+	ReadOnly bool   `json:"read_only"`
 }
 
 func (s *Server) handleAdminRevoke(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.PathValue("id"), "sunshine:") {
+		writeError(w, http.StatusConflict, "sunshine_paired", "this device is paired through Sunshine: unpair it in Sunshine")
+		return
+	}
 	if err := s.Auth.Revoke(r.PathValue("id")); err != nil {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return

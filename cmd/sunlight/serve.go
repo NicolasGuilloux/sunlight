@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/activity"
@@ -34,6 +35,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
 	"github.com/NicolasGuilloux/sunlight/internal/steam"
+	"github.com/NicolasGuilloux/sunlight/internal/sunshine"
 	"github.com/NicolasGuilloux/sunlight/internal/tlscert"
 	"github.com/NicolasGuilloux/sunlight/internal/version"
 	"github.com/NicolasGuilloux/sunlight/internal/web"
@@ -61,6 +63,8 @@ type serveConfig struct {
 	AllowAny        bool
 	MDNS            bool
 	SunshineState   string
+	SunshineConfig  string
+	TLSFromSunshine string
 	ExportBinary    string
 	ControlSocket   string
 	SunshineApp     string
@@ -99,7 +103,9 @@ func parseServe(args []string) (serveConfig, error) {
 	f.String(&c.AllowCIDR, "allow-cidr", "", "extra comma-separated networks allowed besides the LAN (e.g. 100.64.0.0/10 for Tailscale)")
 	f.Bool(&c.AllowAny, "allow-any", false, "accept clients from any address (not recommended)")
 	f.Bool(&c.MDNS, "mdns", true, "advertise _moonshine._tcp over mDNS")
-	f.String(&c.SunshineState, "sunshine-state", "", "path to sunshine_state.json, to advertise the Sunshine unique id")
+	f.String(&c.SunshineState, "sunshine-state", "", "path to sunshine_state.json: Sunshine's unique id and paired clients (default: found in Sunshine's config directory)")
+	f.String(&c.SunshineConfig, "sunshine-config", "", "Sunshine's sunshine.conf or config directory (default: ~/.config/sunshine, C:\\Program Files\\Sunshine\\config, ...)")
+	f.String(&c.TLSFromSunshine, "tls-from-sunshine", tlscert.SunshineAuto, "serve Sunshine's certificate so Moonlight-paired devices connect without a PIN: auto (when readable), on (required) or off")
 	f.String(&c.ExportBinary, "export-binary", "", "copy this executable to a path at startup (to run `sunlight agent` from a shared volume)")
 	f.String(&c.ControlSocket, "control-socket", "", "Unix socket where `sunlight launch` and `sunlight stop` reach the server (default <data-dir>/control.sock)")
 	f.String(&c.SunshineApp, "sunshine-app", "Sunlight", "name of the Sunshine app whose command is `sunlight launch` (returned to Moonshine)")
@@ -155,7 +161,7 @@ func (c serveConfig) settings(store *settings.Store) map[string]any {
 		"steam_root": c.SteamRoot, "steam_api_key": set(c.SteamAPIKey), "steam_id": c.SteamID,
 		"path_map": c.PathMap, "launcher": c.Launcher, "steam_cmd": c.SteamCmd, "agent_socket": c.AgentSocket,
 		"confirm_cmd": c.ConfirmCmd, "confirm_delay": c.ConfirmDelay.String(), "allow_cidr": c.AllowCIDR,
-		"allow_any": c.AllowAny, "mdns": c.MDNS, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp,
+		"allow_any": c.AllowAny, "mdns": c.MDNS, "sunshine_state": c.SunshineState, "sunshine_config": c.SunshineConfig, "tls_from_sunshine": c.TLSFromSunshine, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp,
 		"steam_launch_args": c.SteamLaunchArgs, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
 		"igdb":           set(store.Get().IGDBClientID),
 		"artwork_prefer": c.ArtworkPrefer, "language": c.Language, "web": c.Web, "log_file": c.LogFile, "mcp": c.MCP, "mcp_listen": c.MCPListen,
@@ -339,12 +345,40 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	if err != nil {
 		return err
 	}
-	cert, err := tlscert.LoadOrCreate(cfg.DataDir, cfg.Name)
+	// Sunshine pairing: serve Sunshine's certificate and accept the client
+	// certificates of the devices paired with it (files only read).
+	sunPaths, sunFound := sunshine.Locate(cfg.SunshineConfig, cfg.SunshineState, st.Root())
+	var sunDevices *sunshine.Devices
+	if sunFound {
+		sunDevices = sunshine.OpenDevices(sunPaths.State, log)
+		go sunDevices.Run(ctx, 2*time.Second)
+	}
+	tlsSrc, err := tlscert.NewSource(cfg.TLSFromSunshine, sunPaths.Cert, sunPaths.Key,
+		func() (tls.Certificate, error) { return tlscert.LoadOrCreate(cfg.DataDir, cfg.Name) }, log)
 	if err != nil {
 		return err
 	}
-	fp := tlscert.Fingerprint(cert)
-	sunshineID := readSunshineID(cfg.SunshineState, st.Root())
+	go tlsSrc.Run(ctx, 10*time.Second)
+	sunshineID := ""
+	if sunDevices != nil {
+		sunshineID = sunDevices.UniqueID()
+	}
+	if sunshineID == "" {
+		sunshineID = readSunshineID(cfg.SunshineState, st.Root())
+	}
+	if sunFound {
+		enabled := 0
+		for _, d := range sunDevices.List() {
+			if d.Enabled {
+				enabled++
+			}
+		}
+		log.Info("sunshine pairing", "config_dir", sunPaths.ConfigDir, "state", sunPaths.State,
+			"state_readable", sunDevices.Readable(), "paired_devices", enabled,
+			"tls_source", tlsSrc.Kind(), "active", tlsSrc.Kind() == tlscert.KindSunshine && sunDevices.Readable())
+	} else {
+		log.Info("sunshine pairing off: Sunshine's config directory was not found (see --sunshine-config)")
+	}
 
 	srv := &api.Server{
 		Providers:   registry,
@@ -353,14 +387,18 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		Marks:       gameMarks,
 		SunshineApp: cfg.SunshineApp,
 		Auth:        authm,
+		TLS:         tlsSrc,
 		Events:      broker,
 		Log:         log,
-		Info:        api.Info{Name: cfg.Name, ID: authm.ServerID(), Fingerprint: fp, SunshineID: sunshineID},
+		Info:        api.Info{Name: cfg.Name, ID: authm.ServerID(), Fingerprint: tlsSrc.Fingerprint(), SunshineID: sunshineID},
 		AdminToken:  auth.NewSecret(),
 		Allowed:     allowed,
 		AllowAny:    cfg.AllowAny,
 		Settings:    func() any { return cfg.settings(store) },
 		Services:    store,
+	}
+	if sunDevices != nil {
+		srv.Sunshine = sunDevices
 	}
 	if ring != nil {
 		srv.Logs = ring.Lines
@@ -384,7 +422,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 				PublicGame:  api.PublicGame,
 				Info: func() map[string]any {
 					return map[string]any{"name": cfg.Name, "version": version.Version, "api_version": version.APIVersion,
-						"fingerprint": fp, "sunshine_app": cfg.SunshineApp, "data_dir": cfg.DataDir}
+						"fingerprint": tlsSrc.Fingerprint(), "tls_source": tlsSrc.Kind(), "sunshine_app": cfg.SunshineApp, "data_dir": cfg.DataDir}
 				},
 			},
 			Name:    "sunlight",
@@ -407,7 +445,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	port := ln.Addr().(*net.TCPAddr).Port
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+		TLSConfig:         serverTLS(tlsSrc),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
@@ -448,26 +486,47 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		log.Info("MCP over HTTP", "url", fmt.Sprintf("http://%s:%d/mcp", cfg.Name, srv.MCPHTTPPort))
 	}
 	log.Info("sunlight listening", "version", version.Version, "addr", ln.Addr().String(),
-		"fingerprint", fp, "data_dir", cfg.DataDir, "paired_clients", len(authm.Clients()))
+		"fingerprint", tlsSrc.Fingerprint(), "tls_source", tlsSrc.Kind(), "data_dir", cfg.DataDir, "paired_clients", len(authm.Clients()))
 	if cfg.Web {
 		log.Info("web UI", "url", fmt.Sprintf("https://%s:%d/", cfg.Name, port))
 	}
 
 	if cfg.MDNS {
-		adv, err := mdns.Start(mdns.Service{Instance: cfg.Name, Port: port, TXT: map[string]string{
-			"id":          authm.ServerID(),
-			"fp":          fp,
-			"api":         strconv.Itoa(version.APIVersion),
-			"version":     version.Version,
-			"providers":   strings.Join(registry.IDs(), ","),
-			"sunshine_id": sunshineID,
-		}}, log)
-		if err != nil {
-			log.Warn("mdns disabled", "err", err)
-		} else {
-			defer adv.Stop()
-			log.Info("mdns advertising", append([]any{"service", mdns.ServiceType, "port", port}, adv.LogAttrs()...)...)
+		// The fingerprint in TXT follows the served certificate (Sunshine
+		// regenerates its own on a reset): advertise again when it changes.
+		var advMu sync.Mutex
+		var adv *mdns.Advertiser
+		advertise := func(fp string) {
+			advMu.Lock()
+			defer advMu.Unlock()
+			if adv != nil {
+				_ = adv.Stop()
+				adv = nil
+			}
+			a, err := mdns.Start(mdns.Service{Instance: cfg.Name, Port: port, TXT: map[string]string{
+				"id":          authm.ServerID(),
+				"fp":          fp,
+				"api":         strconv.Itoa(version.APIVersion),
+				"version":     version.Version,
+				"providers":   strings.Join(registry.IDs(), ","),
+				"sunshine_id": sunshineID,
+			}}, log)
+			if err != nil {
+				log.Warn("mdns disabled", "err", err)
+				return
+			}
+			adv = a
+			log.Info("mdns advertising", append([]any{"service", mdns.ServiceType, "port", port}, a.LogAttrs()...)...)
 		}
+		advertise(tlsSrc.Fingerprint())
+		tlsSrc.OnChange(func(fp, _ string) { advertise(fp) })
+		defer func() {
+			advMu.Lock()
+			defer advMu.Unlock()
+			if adv != nil {
+				_ = adv.Stop()
+			}
+		}()
 	}
 
 	select {
@@ -535,6 +594,18 @@ func exportBinary(dst string) error {
 	return os.Rename(tmp, dst)
 }
 
+// serverTLS requests (never requires) a client certificate: a Moonlight
+// client paired with Sunshine presents its own and needs no token, while
+// browsers, PIN pairing and tokens work without one. The certificate is not
+// verified here: the API compares it byte for byte with Sunshine's list.
+func serverTLS(src *tlscert.Source) *tls.Config {
+	return &tls.Config{
+		GetCertificate: src.GetCertificate,
+		ClientAuth:     tls.RequestClientCert,
+		MinVersion:     tls.VersionTLS12,
+	}
+}
+
 // readSunshineID returns Sunshine's unique id (sunshine_state.json
 // root.uniqueid), so Moonshine can tie this companion to a paired host.
 func readSunshineID(path, steamRoot string) string {
@@ -561,17 +632,9 @@ func readSunshineID(path, steamRoot string) string {
 
 func sunshineStateCandidates(steamRoot string) []string {
 	var out []string
-	if h, err := os.UserHomeDir(); err == nil {
-		out = append(out, filepath.Join(h, ".config", "sunshine", "sunshine_state.json"))
+	for _, d := range sunshine.ConfigDirs(steamRoot) {
+		out = append(out, filepath.Join(d, "sunshine_state.json"))
 	}
-	// Steam root is usually <home>/.local/share/Steam or <home>/.steam/steam.
-	for _, up := range []string{"../../..", "../.."} {
-		out = append(out, filepath.Join(steamRoot, up, ".config", "sunshine", "sunshine_state.json"))
-	}
-	out = append(out,
-		"/home/default/.config/sunshine/sunshine_state.json",
-		`C:\Program Files\Sunshine\config\sunshine_state.json`,
-	)
 	return out
 }
 

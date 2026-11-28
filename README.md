@@ -49,6 +49,7 @@ make docker     # container image
 - [`deploy/steam-headless/sunlight-agent.sh`](deploy/steam-headless/sunlight-agent.sh), installed as a steam-headless init script, starts `sunlight agent` inside steam-headless. The agent listens on `/run/sunlight/agent.sock` and runs `steam steam://install/<appid>` next to the client when the sidecar asks. It accepts nothing but `steam://install|uninstall/<digits>` and never runs commands received over the socket.
 - Host networking: the LAN filter sees the real client addresses and mDNS reaches the network.
 - Run the sidecar with the uid/gid of the steam-headless user (`PUID`/`PGID`, 1000 by default).
+- For [Sunshine pairing](#sunshine-pairing), the sidecar must read Sunshine's config directory (`~/.config/sunshine` of the steam-headless user: `sunshine.conf`, `sunshine_state.json`, `credentials/`). The example mounts the whole steam-headless home read-only, which includes it. If you mount less, add Sunshine's config directory read-only (`/opt/container-data/steam-headless/home/.config/sunshine:/home/default/.config/sunshine:ro`) and point `SUNLIGHT_SUNSHINE_CONFIG` at it if it is elsewhere. Sunlight never writes there.
 
 ```sh
 cd deploy
@@ -141,7 +142,9 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--allow-cidr` | | Extra networks allowed besides the LAN, for example `100.64.0.0/10` for Tailscale. |
 | `--allow-any` | `false` | Disable the network filter. |
 | `--mdns` | `true` | Advertise `_moonshine._tcp`. |
-| `--sunshine-state` | auto | `sunshine_state.json`, to publish Sunshine's unique id. |
+| `--sunshine-state` | auto | `sunshine_state.json`: Sunshine's unique id (published) and the devices paired with Sunshine. Default: `file_state` from Sunshine's config directory. |
+| `--sunshine-config` | auto | Sunshine's `sunshine.conf` or config directory. Default: the first of `$XDG_CONFIG_HOME/sunshine`, `~/.config/sunshine`, the Flatpak one, the `.config/sunshine` next to the Steam root (steam-headless), `/home/default/.config/sunshine`; on Windows `%ProgramFiles%\Sunshine\config`. |
+| `--tls-from-sunshine` | `auto` | Serve Sunshine's certificate (see [Sunshine pairing](#sunshine-pairing)): `auto` when readable, Sunlight's own otherwise; `on` fails at start if it cannot be read; `off` always serves Sunlight's own. |
 | `--export-binary` | | Copy the executable to this path at startup. |
 | `--control-socket` | `<data-dir>/control.sock` (`/run/sunlight/control.sock` in Docker) | Unix socket where `sunlight launch` and `sunlight stop` reach the server. |
 | `--sunshine-app` | `Sunlight` | Name of the generic Sunshine app, returned by the launch endpoint. |
@@ -299,6 +302,8 @@ Security: an MCP token gives full control of Sunlight, like the web password, an
 
 ## Pairing
 
+A device paired with Sunshine needs nothing more: see [Sunshine pairing](#sunshine-pairing). Other devices pair with a PIN:
+
 1. Moonshine generates a 4-8 digit PIN, shows it and calls `POST /v1/pair` with `{"name": "...", "pin": "..."}`. It gets a `pair_id` and the certificate fingerprint.
 2. Sunlight logs the request. On the PC (or `docker compose exec sunlight ...`), the owner runs `sunlight pair approve <PIN>` (`sunlight pair list` shows pending requests).
 3. Moonshine polls `GET /v1/pair/{pair_id}` and receives the token once: `{"status": "approved", "token": "...", "fingerprint": "..."}`. It pins the certificate fingerprint and keeps the token in the Keychain.
@@ -308,17 +313,32 @@ While Moonshine polls, a `404` tells why the request is gone, by its error code:
 
 If the user closes the pairing screen, Moonshine calls `DELETE /v1/pair/{pair_id}` so the PIN does not linger on the PC. Pending requests expire after 5 minutes and at most 5 can be pending. If two requests use the same PIN, approval asks for the request id. Only token hashes are stored. The admin commands use a separate HTTP listener bound to `127.0.0.1` on a random port, with a random admin token, both written to `<data-dir>/admin.json` (mode 0600). The LAN port never serves the admin API.
 
+### Sunshine pairing
+
+A device already paired with Sunshine in Moonlight (or Moonshine) can use Sunlight without a PIN:
+
+- **Sunlight serves Sunshine's own certificate** on its HTTPS port. It is Sunshine's `cert` / `pkey` from `sunshine.conf`, by default `credentials/cacert.pem` and `credentials/cakey.pem` in Sunshine's config directory. `/v1/info` `fingerprint` and the mDNS `fp` are then the SHA-256 of that certificate, the one Moonlight pinned when it paired, and `/v1/info` says `"tls_source": "sunshine"`. Sunlight reloads the files when they change (Sunshine regenerates them on a reset).
+- **The client presents its Moonlight client certificate.** The HTTPS server asks for a client certificate but does not require one, so the web UI, PIN pairing and tokens keep working. If the certificate is one of the clients paired in `sunshine_state.json` (`root.named_devices[].cert`, or the older `root.devices[].certs[]`), the request is authenticated as that device, `sunshine:<uuid>`, with Sunshine's device name, and needs no token. Devices disabled in Sunshine (`"enabled": "false"`) are refused. A certificate that is not in the list is ignored: the request falls back to the bearer token, or `401`.
+- **Sunshine stays the authority.** `sunshine_state.json` is read again when it changes (checked on every request and every 2 s). A device unpaired in Sunshine is refused at once and its open `/v1/events` streams are closed, as for a revoke. It cannot unpair itself through Sunlight: `DELETE /v1/pair` answers `409 sunshine_paired`.
+- These devices have the rights of a paired device token, not those of the web UI (`/v1/manage`). `GET /v1/me` tells a client how it is authenticated. `sunlight clients list` shows them as "Sunshine pairing" (read-only; revoking them answers `409 sunshine_paired`). The web UI does not list them yet.
+- `/v1/info` lists the feature `sunshine_pairing` while Sunshine's certificate is served and `sunshine_state.json` is readable. The startup log has a `sunshine pairing` line with the files used, `tls_source` and the number of paired devices.
+
+Sunlight only reads Sunshine's files, and must run as a user who can read them: the Sunshine user on Linux (Sunshine keeps `cakey.pem` and `sunshine_state.json` private to it). On Windows, Sunshine's files are in `C:\Program Files\Sunshine\config`, often readable only by administrators. Sunlight then serves its own certificate (`auto`), and PIN pairing is used.
+
+Switching to Sunshine's certificate changes Sunlight's fingerprint, so devices paired with a PIN before must pair again (or use Sunshine pairing). Browsers may offer to pick a client certificate when you open the web UI (for example Safari, on a Mac whose keychain holds Moonlight's): cancel the prompt, the web UI does not need one.
+
 ## API
 
 Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"code": "not_found", "message": "..."}}`.
 
 | Method & path | Auth | Description |
 | --- | --- | --- |
-| `GET /v1/info` | none | Name, server id, version, API version, `features` (see below), provider ids, certificate fingerprint, Sunshine id, `paired` (true if the sent token is valid). |
+| `GET /v1/info` | none | Name, server id, version, API version, `features` (see below), provider ids, certificate fingerprint, `tls_source` (`sunshine` or `sunlight`: whose certificate is served), Sunshine id, `paired` (true if the request is authenticated as a device: valid token or Sunshine-paired client certificate). |
+| `GET /v1/me` | device | How the client is authenticated: `{"device": {"id", "name"}, "auth": "sunshine" \| "token"}` (`"web"` for a web UI session). |
 | `POST /v1/pair` | none | Start pairing (`202`). |
 | `GET /v1/pair/{id}` | none | `pending`, or `approved` with the token (once). A request that is gone answers `404` with error code `pair_denied` (rejected with `sunlight pair deny` or in the web UI), `pair_expired` (not approved within 5 minutes, or its token not fetched in time) or `pair_not_found` (unknown id). Denied and expired ids are remembered for an hour, then become `pair_not_found`. |
 | `DELETE /v1/pair/{id}` | none | The client withdraws its own pending request (knowing the request id is the authorization, as for `GET`): `204`, and the PIN leaves the pending list (`sunlight pair list`, web UI). `404 pair_not_found` when the request is unknown or already settled (approved, denied, expired). |
-| `DELETE /v1/pair` | token | The device unpairs itself: revokes the bearer token it sends (`204`), and only that one. A web session cannot use it; revoking other devices stays an owner action. |
+| `DELETE /v1/pair` | token | The device unpairs itself: revokes the bearer token it sends (`204`), and only that one. A web session cannot use it; revoking other devices stays an owner action. A device authenticated by Sunshine pairing gets `409 sunshine_paired`: unpair it in Sunshine. |
 | `GET /v1/providers` | token | `{"providers": [{"id", "name", "capabilities": {"launch", "stop", "install", "metadata", "artwork", "edit", "cancel", "pause", "update", "install_library"}}]}`. `edit`: games can be added and changed through `/v1/manage/providers`. `cancel`, `pause` (pause and resume), `update` and `install_library` (install `{"library"}`) say which download actions the provider supports, so clients can grey out the others. |
 | `GET /v1/games` | token | `{"games": [...], "total": n}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `played=true\|false` (has `last_played` or play time), `state=...` (repeatable, any of them, e.g. `state=update_required`), `favorite=true\|false`, `hidden=true\|false` (hidden games are listed unless `hidden=false`), `sort=name\|recent\|playtime\|size\|updated` (`recent`: last played first, never played last; `updated`: last installed or updated first), `limit=n` (after sorting; `total` counts the games before it), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
 | `GET /v1/categories` | token | `{"categories": [{"name", "count"}], "tags": [...]}` for the games matching the same query as `/v1/games`, most used first. |
@@ -341,7 +361,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/libraries` | token | Install locations and disk space, lighter than `/v1/system`: `{"libraries": [...], "disks": [...], "total_bytes", "free_bytes", "used_bytes"}`. A library has `provider`, `path`, `label`, `total_bytes` and `free_bytes` (of its disk), `used_bytes` (its installed games), `disk_id`, `games`, `error`. `disks` lists each disk once, `{"id", "total_bytes", "free_bytes", "used_bytes", "libraries": [paths]}`, and the totals add the disks up. |
 | `GET /v1/system` | token | Version, platform, uptime, libraries with free/total bytes, per-provider status (`providers.steam`: root, launcher, owned source and count, user). |
 
-A provider without a capability answers `501 not_supported`; an unknown provider `404 unknown_provider`.
+"token" in the Auth column means a paired device: a bearer token, or a client certificate paired with Sunshine ([Sunshine pairing](#sunshine-pairing)); a web UI session also works. A provider without a capability answers `501 not_supported`; an unknown provider `404 unknown_provider`.
 
 `api_version` only changes when something is renamed or removed. Additions are backward compatible (new endpoints, new optional fields, new event types) and listed in `features` of `/v1/info`, so a client can check for one before using it:
 
@@ -354,6 +374,7 @@ A provider without a capability answers `501 not_supported`; an unknown provider
 | `launch_options` | Launch body `{"timeout_seconds"}`, `running` in the launch answer, `DELETE .../launch`, event `game.launch_cancelled`. |
 | `pair_denied` | Error codes `pair_denied`, `pair_expired`, `pair_not_found` on `GET /v1/pair/{id}` (all `404`, before: `not_found`); event streams of a revoked device are closed. |
 | `pair_cancel` | `DELETE /v1/pair/{id}`. |
+| `sunshine_pairing` | Present only while Sunshine's certificate is served and its paired clients can be read: client-certificate authentication, `GET /v1/me`, `tls_source`, `409 sunshine_paired` on `DELETE /v1/pair`. See [Sunshine pairing](#sunshine-pairing). |
 | `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
