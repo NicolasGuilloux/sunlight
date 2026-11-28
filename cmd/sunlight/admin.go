@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,4 +199,39 @@ func hoistFlags(args []string) []string {
 		pos = append(pos, a)
 	}
 	return append(flags, pos...)
+}
+
+// runWeb manages the web UI password through the local admin API.
+func runWeb(args []string) error {
+	c, rest, err := newAdminClient(args)
+	if err != nil {
+		return err
+	}
+	if len(rest) == 0 {
+		return errors.New("usage: sunlight web reset-password | set-password")
+	}
+	switch rest[0] {
+	case "reset-password":
+		var out struct {
+			Password string `json:"password"`
+		}
+		if err := c.do("POST", "/v1/admin/web/password", map[string]string{}, &out); err != nil {
+			return err
+		}
+		fmt.Println("new web UI password:", out.Password)
+		return nil
+	case "set-password":
+		fmt.Fprint(os.Stderr, "new web UI password (8 characters or more): ")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			return err
+		}
+		pw := strings.TrimRight(line, "\r\n")
+		if err := c.do("POST", "/v1/admin/web/password", map[string]string{"password": pw}, nil); err != nil {
+			return err
+		}
+		fmt.Println("web UI password changed; every web session was closed")
+		return nil
+	}
+	return fmt.Errorf("unknown web command %q", rest[0])
 }

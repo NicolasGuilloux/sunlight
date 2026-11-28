@@ -2,6 +2,10 @@
 //
 //	sunlight [serve] [flags]        run the service (default)
 //	sunlight agent [flags]          run the steam:// helper next to the Steam client
+//	sunlight launch [<provider> <id>] start a game (command of a Sunshine app)
+//	sunlight stop [<provider> <id>] stop it (Sunshine undo command)
+//	sunlight service install|uninstall|status  run at logon (systemd user unit, Windows task)
+//	sunlight web reset-password|set-password   web UI password (local admin)
 //	sunlight pair list|approve|deny pairing requests (local admin)
 //	sunlight clients list|revoke    paired devices (local admin)
 //	sunlight version
@@ -25,6 +29,14 @@ const usage = `Sunlight %s - Moonshine companion service
 Usage:
   sunlight [serve] [flags]            run the service (default)
   sunlight agent [flags]              run the steam:// helper next to the Steam client
+  sunlight launch [<provider> <id>]   start a game and wait for it (Sunshine app command);
+                                      without arguments, the game queued from Moonshine
+  sunlight stop [<provider> <id>]     stop a game started by launch (Sunshine undo command)
+  sunlight service install [flags]    run at logon as this user (systemd user unit / Windows task)
+  sunlight service uninstall|status
+  sunlight web reset-password         print a new random password for the web UI
+  sunlight web set-password           read the web UI password from stdin
+  sunlight mcp [flags]                MCP server over stdio for AI assistants (local, or --url remote)
   sunlight pair list                  list pending pairing requests
   sunlight pair approve <PIN> [id]    approve the device showing this PIN
   sunlight pair deny <id>             reject a pairing request
@@ -47,6 +59,16 @@ func main() {
 		err = runServe(args)
 	case "agent":
 		err = runAgent(args)
+	case "launch":
+		err = runLaunch(args)
+	case "stop":
+		err = runStop(args)
+	case "service":
+		err = runServiceCmd(args)
+	case "web":
+		err = runWeb(args)
+	case "mcp":
+		err = runMCP(args)
 	case "pair":
 		err = runPair(args)
 	case "clients":

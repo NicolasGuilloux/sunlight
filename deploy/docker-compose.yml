@@ -19,7 +19,8 @@ services:
     volumes:
       - /opt/container-data/steam-headless/home:/home/default:rw
       - /mnt/games:/mnt/games:rw
-      # Shared with Sunlight: agent socket + exported sunlight binary.
+      # Shared with Sunlight: agent socket, control socket (sunlight launch)
+      # and the exported sunlight binary used by Sunshine apps.
       - sunlight-run:/run/sunlight:rw
       # Starts `sunlight agent` next to the Steam client (see the script).
       - ./steam-headless/sunlight-agent.sh:/home/default/init.d/90-sunlight-agent.sh:ro
@@ -41,12 +42,19 @@ services:
       # SUNLIGHT_STEAM_API_KEY_FILE: /run/secrets/steam_api_key
       # SUNLIGHT_STEAM_ID: "7656119xxxxxxxxxx"
       SUNLIGHT_SUNSHINE_STATE: /home/default/.config/sunshine/sunshine_state.json
+      # Optional, artwork for every game from SteamGridDB:
+      # SUNLIGHT_STEAMGRIDDB_API_KEY_FILE: /run/secrets/steamgriddb_api_key
+      # Language of game descriptions (Moonshine can ask for another one):
+      SUNLIGHT_LANGUAGE: fr
+      # Web UI on https://<pc>:47900/. Without a password, one is generated on
+      # the first start and printed once in `docker compose logs sunlight`.
+      # SUNLIGHT_WEB_PASSWORD_FILE: /run/secrets/sunlight_web_password
     volumes:
       - sunlight-data:/data
       - sunlight-run:/run/sunlight
       - /opt/container-data/steam-headless/home:/home/default:ro
       - /mnt/games:/mnt/games:ro
-    # secrets: [steam_api_key]
+    # secrets: [steam_api_key, steamgriddb_api_key]
 
 volumes:
   sunlight-data:
@@ -55,3 +63,5 @@ volumes:
 # secrets:
 #   steam_api_key:
 #     file: ./steam_api_key.txt
+#   steamgriddb_api_key:
+#     file: ./steamgriddb_api_key.txt

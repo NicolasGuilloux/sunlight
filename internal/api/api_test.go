@@ -15,69 +15,101 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/auth"
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
+	"github.com/NicolasGuilloux/sunlight/internal/session"
 )
 
 type fakeStore struct {
 	mu        sync.Mutex
-	games     map[string]catalog.Game
+	games     map[string]provider.Game
 	installed []string
 	broker    *events.Broker
 }
 
-func (f *fakeStore) Name() string { return "steam" }
-func (f *fakeStore) Games(context.Context, catalog.ListOptions) ([]catalog.Game, error) {
+func (f *fakeStore) ID() string   { return "steam" }
+func (f *fakeStore) Name() string { return "Steam" }
+func (f *fakeStore) LaunchPlan(_ context.Context, id string, _ provider.SunshineEnv) (provider.LaunchPlan, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []catalog.Game
+	g, ok := f.games[id]
+	switch {
+	case !ok:
+		return provider.LaunchPlan{}, provider.ErrNotFound
+	case !g.Installed:
+		return provider.LaunchPlan{}, provider.ErrNotInstalled
+	}
+	return provider.LaunchPlan{Name: g.Name, Command: []string{"true"}}, nil
+}
+
+// emuProvider lists games but cannot install nor launch them.
+type emuProvider struct{}
+
+func (emuProvider) ID() string   { return "emu" }
+func (emuProvider) Name() string { return "Emulator" }
+func (emuProvider) Games(context.Context, provider.ListOptions) ([]provider.Game, error) {
+	return []provider.Game{{Provider: "emu", ID: "zelda", Name: "Zelda", Installed: true, State: provider.StateInstalled,
+		Categories: []string{"Adventure"}, Tags: []string{"favorites"}}}, nil
+}
+func (emuProvider) Game(_ context.Context, id string) (provider.Game, error) {
+	if id != "zelda" {
+		return provider.Game{}, provider.ErrNotFound
+	}
+	return provider.Game{Provider: "emu", ID: "zelda", Name: "Zelda", Installed: true}, nil
+}
+func (emuProvider) Status(context.Context) any { return nil }
+func (f *fakeStore) Games(context.Context, provider.ListOptions) ([]provider.Game, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []provider.Game
 	for _, id := range []string{"570", "620"} {
 		out = append(out, f.games[id])
 	}
 	return out, nil
 }
-func (f *fakeStore) Game(_ context.Context, id string) (catalog.Game, error) {
+func (f *fakeStore) Game(_ context.Context, id string) (provider.Game, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if id == "x" {
-		return catalog.Game{}, catalog.ErrInvalidID
+		return provider.Game{}, provider.ErrInvalidID
 	}
 	g, ok := f.games[id]
 	if !ok {
-		return catalog.Game{}, catalog.ErrNotFound
+		return provider.Game{}, provider.ErrNotFound
 	}
 	return g, nil
 }
-func (f *fakeStore) Install(_ context.Context, id string) (catalog.Download, error) {
+func (f *fakeStore) Install(_ context.Context, id string) (provider.Download, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	g, ok := f.games[id]
 	if !ok {
-		return catalog.Download{}, catalog.ErrNotFound
+		return provider.Download{}, provider.ErrNotFound
 	}
 	if g.Installed {
-		return catalog.Download{}, catalog.ErrAlreadyInstalled
+		return provider.Download{}, provider.ErrAlreadyInstalled
 	}
 	f.installed = append(f.installed, id)
-	d := catalog.Download{Store: "steam", ID: id, Name: g.Name, State: catalog.StateRequested}
+	d := provider.Download{Provider: "steam", ID: id, Name: g.Name, State: provider.StateRequested}
 	f.broker.Publish(events.InstallRequested, d)
 	return d, nil
 }
 func (f *fakeStore) Uninstall(_ context.Context, id string) error {
 	if g := f.games[id]; !g.Installed {
-		return catalog.ErrNotInstalled
+		return provider.ErrNotInstalled
 	}
 	return nil
 }
-func (f *fakeStore) Downloads() []catalog.Download {
-	return []catalog.Download{{Store: "steam", ID: "1145360", Name: "Hades", State: catalog.StateDownloading}}
+func (f *fakeStore) Downloads() []provider.Download {
+	return []provider.Download{{Provider: "steam", ID: "1145360", Name: "Hades", State: provider.StateDownloading}}
 }
-func (f *fakeStore) Libraries(context.Context) ([]catalog.Library, error) {
-	return []catalog.Library{{Store: "steam", Path: "/games", FreeBytes: 10, TotalBytes: 20, Games: 1}}, nil
+func (f *fakeStore) Libraries(context.Context) ([]provider.Library, error) {
+	return []provider.Library{{Provider: "steam", Path: "/games", FreeBytes: 10, TotalBytes: 20, Games: 1}}, nil
 }
 func (f *fakeStore) Status(context.Context) any { return map[string]string{"owned_source": "local"} }
 
 type testEnv struct {
+	server *Server
 	srv    *httptest.Server
 	adm    *httptest.Server
 	auth   *auth.Manager
@@ -92,17 +124,43 @@ func newEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	b := events.NewBroker()
-	st := &fakeStore{broker: b, games: map[string]catalog.Game{
-		"570": {Store: "steam", ID: "570", Name: "Dota 2", Installed: true, State: catalog.StateInstalled},
-		"620": {Store: "steam", ID: "620", Name: "Portal 2", State: catalog.StateNotInstalled},
+	st := &fakeStore{broker: b, games: map[string]provider.Game{
+		"570": {Provider: "steam", ID: "570", Name: "Dota 2", Installed: true, State: provider.StateInstalled,
+			Categories: []string{"Action", "Strategy"}, Tags: []string{"Multi-player", "Favorites"}},
+		"620": {Provider: "steam", ID: "620", Name: "Portal 2", State: provider.StateNotInstalled,
+			Categories: []string{"Action", "Adventure"}, Tags: []string{"Single-player"}},
 	}}
-	s := &Server{Stores: []catalog.Store{st}, Auth: m, Events: b, AdminToken: "admin-secret",
-		Info: Info{Name: "pc", ID: m.ServerID(), Fingerprint: "ab"}, Heartbeat: 50 * time.Millisecond}
+	reg, err := provider.NewRegistry(st, emuProvider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Log = discardLogger()
+	sessions := &session.Manager{Planner: reg, Events: b, Log: discardLogger()}
+	reg.Sessions = sessions
+	s := &Server{Providers: reg, Sessions: sessions, SunshineApp: "Sunlight", Auth: m, Events: b, AdminToken: "admin-secret",
+		Info: Info{Name: "pc", ID: m.ServerID(), Fingerprint: "ab"}, Heartbeat: 50 * time.Millisecond, Log: discardLogger()}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	adm := httptest.NewServer(s.AdminHandler())
 	t.Cleanup(adm.Close)
-	return &testEnv{srv: srv, adm: adm, auth: m, broker: b, store: st, admin: "admin-secret"}
+	return &testEnv{server: s, srv: srv, adm: adm, auth: m, broker: b, store: st, admin: "admin-secret"}
+}
+
+// rebuild restarts the test servers after changing e.server.
+func (e *testEnv) rebuild(t *testing.T) {
+	e.srv.Close()
+	e.adm.Close()
+	e.srv = httptest.NewServer(e.server.Handler())
+	t.Cleanup(e.srv.Close)
+	e.adm = httptest.NewServer(e.server.AdminHandler())
+	t.Cleanup(e.adm.Close)
+}
+
+func decodeResp(t *testing.T, resp *http.Response, v any) {
+	t.Helper()
+	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *testEnv) do(t *testing.T, method, path, token, body string, hdr ...string) (int, map[string]any) {
@@ -204,14 +262,56 @@ func TestGameEndpoints(t *testing.T) {
 	tok := e.pair(t)
 
 	code, body := e.do(t, "GET", "/v1/games", tok, "")
-	if code != 200 || len(body["games"].([]any)) != 2 {
+	if code != 200 || len(body["games"].([]any)) != 3 {
 		t.Fatalf("games: %d %v", code, body)
 	}
-	if _, body := e.do(t, "GET", "/v1/games?installed=true", tok, ""); len(body["games"].([]any)) != 1 {
+	if first := body["games"].([]any)[0].(map[string]any); first["name"] != "Dota 2" || first["provider"] != "steam" {
+		t.Errorf("games not sorted by name: %v", first)
+	}
+	if _, body := e.do(t, "GET", "/v1/games?installed=true", tok, ""); len(body["games"].([]any)) != 2 {
 		t.Errorf("installed filter: %v", body)
 	}
-	if _, body := e.do(t, "GET", "/v1/games?store=gog", tok, ""); len(body["games"].([]any)) != 0 {
-		t.Errorf("store filter: %v", body)
+	if _, body := e.do(t, "GET", "/v1/games?provider=emu", tok, ""); len(body["games"].([]any)) != 1 {
+		t.Errorf("provider filter: %v", body)
+	}
+	if code, body := e.do(t, "GET", "/v1/games?provider=gog", tok, ""); code != 404 || body["error"].(map[string]any)["code"] != "unknown_provider" {
+		t.Errorf("unknown provider filter: %d %v", code, body)
+	}
+	for query, want := range map[string]int{
+		"category=action":                   2,
+		"category=Action&category=Strategy": 1,
+		"tag=Favorites":                     2, // case-insensitive, across providers
+		"tag=favorites&provider=emu":        1,
+		"category=Action&installed=false":   1,
+		"q=port":                            1,
+		"category=Racing":                   0,
+	} {
+		if _, body := e.do(t, "GET", "/v1/games?"+query, tok, ""); len(body["games"].([]any)) != want {
+			t.Errorf("games?%s: %d games, want %d", query, len(body["games"].([]any)), want)
+		}
+	}
+	code, body = e.do(t, "GET", "/v1/categories", tok, "")
+	if code != 200 {
+		t.Fatalf("categories: %d %v", code, body)
+	}
+	cats := body["categories"].([]any)
+	if first := cats[0].(map[string]any); first["name"] != "Action" || first["count"] != 2.0 || len(cats) != 3 {
+		t.Errorf("categories %v", cats)
+	}
+	if tags := body["tags"].([]any); tags[0].(map[string]any)["name"] != "Favorites" || tags[0].(map[string]any)["count"] != 2.0 {
+		t.Errorf("tags %v", tags)
+	}
+	if _, body := e.do(t, "GET", "/v1/categories?provider=emu", tok, ""); len(body["categories"].([]any)) != 1 {
+		t.Errorf("filtered categories %v", body)
+	}
+	code, body = e.do(t, "GET", "/v1/providers", tok, "")
+	if code != 200 || len(body["providers"].([]any)) != 2 {
+		t.Fatalf("providers: %d %v", code, body)
+	}
+	steamCaps := body["providers"].([]any)[0].(map[string]any)["capabilities"].(map[string]any)
+	emuCaps := body["providers"].([]any)[1].(map[string]any)["capabilities"].(map[string]any)
+	if steamCaps["launch"] != true || steamCaps["install"] != true || emuCaps["launch"] != false || emuCaps["install"] != false {
+		t.Errorf("capabilities: steam %v, emu %v", steamCaps, emuCaps)
 	}
 	if code, body := e.do(t, "GET", "/v1/games/steam/570", tok, ""); code != 200 || body["name"] != "Dota 2" {
 		t.Errorf("game: %d %v", code, body)
@@ -237,11 +337,14 @@ func TestGameEndpoints(t *testing.T) {
 	if code, _ := e.do(t, "POST", "/v1/games/steam/570/uninstall", tok, ""); code != http.StatusAccepted {
 		t.Errorf("uninstall: %d", code)
 	}
+	if code, body := e.do(t, "POST", "/v1/games/emu/zelda/install", tok, ""); code != http.StatusNotImplemented || body["error"].(map[string]any)["code"] != "not_supported" {
+		t.Errorf("install without capability: %d %v", code, body)
+	}
 	if code, body := e.do(t, "GET", "/v1/downloads", tok, ""); code != 200 || len(body["downloads"].([]any)) != 1 {
 		t.Errorf("downloads: %d %v", code, body)
 	}
 	code, body = e.do(t, "GET", "/v1/system", tok, "")
-	if code != 200 || len(body["libraries"].([]any)) != 1 || body["stores"].(map[string]any)["steam"] == nil {
+	if code != 200 || len(body["libraries"].([]any)) != 1 || body["providers"].(map[string]any)["steam"] == nil {
 		t.Errorf("system: %d %v", code, body)
 	}
 	if code, _ := e.do(t, "GET", "/v1/nope", tok, ""); code != 404 {
@@ -255,6 +358,38 @@ func TestGameEndpoints(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 404 {
 		t.Errorf("admin on LAN port: %d", resp.StatusCode)
+	}
+}
+
+func TestLaunchAndStopEndpoints(t *testing.T) {
+	e := newEnv(t)
+	tok := e.pair(t)
+	code, body := e.do(t, "POST", "/v1/games/steam/570/launch", tok, "")
+	if code != http.StatusAccepted || body["sunshine_app"] != "Sunlight" {
+		t.Fatalf("launch: %d %v", code, body)
+	}
+	if p := body["pending"].(map[string]any); p["game_id"] != "570" || p["name"] != "Dota 2" || p["client"] != "iPhone" {
+		t.Errorf("pending: %v", p)
+	}
+	code, body = e.do(t, "GET", "/v1/sessions", tok, "")
+	if code != 200 || body["pending"] == nil || len(body["sessions"].([]any)) != 0 {
+		t.Errorf("sessions: %d %v", code, body)
+	}
+	for path, want := range map[string]struct {
+		code int
+		err  string
+	}{
+		"/v1/games/steam/620/launch": {409, "not_installed"},
+		"/v1/games/steam/999/launch": {404, "not_found"},
+		"/v1/games/emu/zelda/launch": {501, "not_supported"},
+		"/v1/games/gog/1/launch":     {404, "unknown_provider"},
+		"/v1/games/steam/570/stop":   {409, "not_running"},
+		"/v1/games/gog/1/stop":       {404, "unknown_provider"},
+	} {
+		code, body := e.do(t, "POST", path, tok, "")
+		if code != want.code || body["error"].(map[string]any)["code"] != want.err {
+			t.Errorf("%s: %d %v, want %d %s", path, code, body, want.code, want.err)
+		}
 	}
 }
 

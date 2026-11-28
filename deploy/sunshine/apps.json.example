@@ -1,0 +1,21 @@
+{
+  "env": {},
+  "apps": [
+    {
+      "name": "Sunlight",
+      "cmd": "/run/sunlight/sunlight launch",
+      "prep-cmd": [{ "do": "", "undo": "/run/sunlight/sunlight stop" }],
+      "auto-detach": "false",
+      "wait-all": "true",
+      "exit-timeout": "15"
+    },
+    {
+      "name": "Hades",
+      "cmd": "/run/sunlight/sunlight launch steam 1145360",
+      "prep-cmd": [{ "do": "", "undo": "/run/sunlight/sunlight stop steam 1145360" }],
+      "auto-detach": "false",
+      "wait-all": "true",
+      "exit-timeout": "15"
+    }
+  ]
+}

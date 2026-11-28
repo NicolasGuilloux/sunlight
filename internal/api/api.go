@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/NicolasGuilloux/sunlight/internal/settings"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,9 +18,12 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/auth"
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
+	"github.com/NicolasGuilloux/sunlight/internal/custom"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
+	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/version"
+	"github.com/NicolasGuilloux/sunlight/internal/web"
 )
 
 // Info describes this instance for /v1/info and mDNS.
@@ -30,13 +34,25 @@ type Info struct {
 	SunshineID  string `json:"sunshine_id,omitempty"`
 }
 
+// Sessions is what the API needs from the session manager.
+type Sessions interface {
+	Sessions() []session.Session
+	PendingLaunch() (session.Pending, bool)
+	RequestLaunch(ctx context.Context, providerID, id, client string) (session.Pending, error)
+	StopGame(ctx context.Context, providerID, id string) (int, error)
+}
+
 // Server holds the API dependencies.
 type Server struct {
-	Stores []catalog.Store
-	Auth   *auth.Manager
-	Events *events.Broker
-	Log    *slog.Logger
-	Info   Info
+	Providers *provider.Registry
+	Sessions  Sessions // optional: launch and stop are disabled without it
+	// SunshineApp is the name of the generic Sunshine app whose command is
+	// `sunlight launch` (returned by the launch endpoint).
+	SunshineApp string
+	Auth        *auth.Manager
+	Events      *events.Broker
+	Log         *slog.Logger
+	Info        Info
 	// AdminToken guards /v1/admin (also restricted to loopback).
 	AdminToken string
 	// Allowed lists the networks allowed to connect. Empty means private,
@@ -46,6 +62,25 @@ type Server struct {
 	AllowAny bool
 	// Heartbeat is the SSE keep-alive period (default 15 s).
 	Heartbeat time.Duration
+	// Web enables the web UI and its administrator sessions (optional).
+	Web *web.Auth
+	// Logs returns the recent log lines shown in the web UI (optional).
+	Logs func() []string
+	// Settings is the effective configuration shown in the web UI, secrets
+	// redacted (optional). Called on every request: some values change at
+	// run time.
+	Settings func() any
+	// Services holds the API keys editable from the web UI (optional).
+	Services *settings.Store
+	// Custom manages the custom providers (optional): games added by hand,
+	// emulators, providers sent over MCP.
+	Custom *custom.Manager
+	// MCP serves AI assistants on /mcp, with Tokens (optional).
+	MCP    http.Handler
+	Tokens *web.Tokens
+	// MCPHTTPPort is the port of the plain HTTP MCP listener (see
+	// MCPHTTPHandler), shown in the web UI; 0 when there is none.
+	MCPHTTPPort int
 
 	started time.Time
 }
@@ -66,15 +101,61 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/pair", s.handlePair)
 	mux.HandleFunc("GET /v1/pair/{id}", s.handlePairStatus)
 	// Paired clients.
+	mux.Handle("GET /v1/providers", s.authed(s.handleProviders))
 	mux.Handle("GET /v1/games", s.authed(s.handleGames))
-	mux.Handle("GET /v1/games/{store}/{id}", s.authed(s.handleGame))
-	mux.Handle("POST /v1/games/{store}/{id}/install", s.authed(s.handleInstall))
-	mux.Handle("POST /v1/games/{store}/{id}/uninstall", s.authed(s.handleUninstall))
+	mux.Handle("GET /v1/categories", s.authed(s.handleCategories))
+	mux.Handle("GET /v1/games/{provider}/{id}", s.authed(s.handleGame))
+	mux.Handle("GET /v1/games/{provider}/{id}/artwork/{kind}", s.authed(s.handleArtwork))
+	mux.Handle("POST /v1/games/{provider}/{id}/install", s.authed(s.handleInstall))
+	mux.Handle("POST /v1/games/{provider}/{id}/uninstall", s.authed(s.handleUninstall))
+	mux.Handle("POST /v1/games/{provider}/{id}/launch", s.authed(s.handleLaunch))
+	mux.Handle("POST /v1/games/{provider}/{id}/stop", s.authed(s.handleStop))
+	mux.Handle("GET /v1/sessions", s.authed(s.handleSessions))
 	mux.Handle("GET /v1/downloads", s.authed(s.handleDownloads))
 	mux.Handle("GET /v1/events", s.authed(s.handleEvents))
 	mux.Handle("GET /v1/system", s.authed(s.handleSystem))
+	if s.Web != nil {
+		// Web UI: static files, login, and the administration a paired
+		// device cannot do (pairings, devices, logs, settings).
+		mux.Handle("GET /{$}", web.Static())
+		mux.Handle("GET /assets/", web.Static())
+		mux.HandleFunc("POST /v1/web/login", s.handleWebLogin)
+		mux.HandleFunc("POST /v1/web/logout", s.handleWebLogout)
+		mux.Handle("GET /v1/web/session", s.webOnly(s.handleWebSession))
+		mux.Handle("POST /v1/web/password", s.webOnly(s.handleWebPassword))
+		mux.Handle("GET /v1/manage/pairings", s.webOnly(s.handleAdminPairings))
+		mux.Handle("POST /v1/manage/pairings/approve", s.webOnly(s.handleAdminApprove))
+		mux.Handle("POST /v1/manage/pairings/{id}/deny", s.webOnly(s.handleAdminDeny))
+		mux.Handle("GET /v1/manage/clients", s.webOnly(s.handleAdminClients))
+		mux.Handle("DELETE /v1/manage/clients/{id}", s.webOnly(s.handleAdminRevoke))
+		mux.Handle("GET /v1/manage/logs", s.webOnly(s.handleLogs))
+		mux.Handle("GET /v1/manage/settings", s.webOnly(s.handleSettings))
+		if s.Services != nil {
+			mux.Handle("GET /v1/manage/services", s.webOnly(s.handleServices))
+			mux.Handle("PUT /v1/manage/services", s.webOnly(s.handleServicesPut))
+		}
+		if s.Custom != nil {
+			mux.Handle("GET /v1/manage/providers", s.webOnly(s.handleCustomList))
+			mux.Handle("POST /v1/manage/providers/preview", s.webOnly(s.handleCustomPreview))
+			mux.Handle("GET /v1/manage/providers/{id}", s.webOnly(s.handleCustomGet))
+			mux.Handle("PUT /v1/manage/providers/{id}", s.webOnly(s.handleCustomPut))
+			mux.Handle("DELETE /v1/manage/providers/{id}", s.webOnly(s.handleCustomDelete))
+			mux.Handle("POST /v1/manage/providers/{id}/games", s.webOnly(s.handleCustomGamePut))
+			mux.Handle("GET /v1/manage/providers/{id}/games/{game}", s.webOnly(s.handleCustomEntry))
+			mux.Handle("PUT /v1/manage/providers/{id}/games/{game}", s.webOnly(s.handleCustomGamePut))
+			mux.Handle("DELETE /v1/manage/providers/{id}/games/{game}", s.webOnly(s.handleCustomGameDelete))
+		}
+		if s.Tokens != nil {
+			mux.Handle("GET /v1/manage/mcp-tokens", s.webOnly(s.handleTokenList))
+			mux.Handle("POST /v1/manage/mcp-tokens", s.webOnly(s.handleTokenCreate))
+			mux.Handle("DELETE /v1/manage/mcp-tokens/{id}", s.webOnly(s.handleTokenRevoke))
+		}
+	}
+	if s.MCP != nil && s.Tokens != nil {
+		mux.Handle("/mcp", s.mcpAuth(s.MCP))
+	}
 	mux.HandleFunc("/", notFound)
-	return s.recoverer(s.lanOnly(mux))
+	return s.recoverer(s.lanOnly(securityHeaders(mux)))
 }
 
 // AdminHandler serves the local administration API. It is meant for a
@@ -90,6 +171,11 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.Handle("POST /v1/admin/pairings/{id}/deny", s.admin(s.handleAdminDeny))
 	mux.Handle("GET /v1/admin/clients", s.admin(s.handleAdminClients))
 	mux.Handle("DELETE /v1/admin/clients/{id}", s.admin(s.handleAdminRevoke))
+	mux.Handle("POST /v1/admin/web/password", s.admin(s.handleAdminWebPassword))
+	if s.MCP != nil {
+		// `sunlight mcp` on this machine bridges stdio to this endpoint.
+		mux.Handle("POST /v1/admin/mcp", s.admin(s.MCP.ServeHTTP))
+	}
 	mux.HandleFunc("/", notFound)
 	return s.recoverer(mux)
 }
@@ -155,6 +241,57 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 
 type ctxKey struct{}
 
+// principal is who made a request: a paired device or a web UI session.
+type principal struct {
+	client auth.Client
+	web    *web.Session
+}
+
+func (p principal) name() string {
+	if p.web != nil {
+		return "web UI (" + p.web.Addr + ")"
+	}
+	return p.client.Name
+}
+
+// securityHeaders applies to every response; the CSP matters for the web UI
+// (artwork comes from CDNs over HTTPS).
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: data:; media-src https:; "+
+			"script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func unsafeMethod(m string) bool {
+	return m != http.MethodGet && m != http.MethodHead && m != http.MethodOptions
+}
+
+// webSession returns the web session of the request cookie. For unsafe
+// methods the CSRF header must match, so another site cannot drive the UI.
+func (s *Server) webSession(r *http.Request) (*web.Session, bool) {
+	if s.Web == nil {
+		return nil, false
+	}
+	c, err := r.Cookie(web.CookieName)
+	if err != nil {
+		return nil, false
+	}
+	sess, ok := s.Web.Session(c.Value)
+	if !ok {
+		return nil, false
+	}
+	if unsafeMethod(r.Method) && !web.CheckCSRF(sess, r.Header.Get(web.CSRFHeader)) {
+		return nil, false
+	}
+	return &sess, true
+}
+
 func bearer(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
@@ -163,15 +300,32 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
+// authed accepts a paired device (bearer token) or a web UI session.
 func (s *Server) authed(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, ok := s.Auth.Authenticate(bearer(r))
-		if !ok {
+		var p principal
+		if c, ok := s.Auth.Authenticate(bearer(r)); ok {
+			p.client = c
+		} else if sess, ok := s.webSession(r); ok {
+			p.web = sess
+		} else {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="sunlight"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "pair this device first (POST /v1/pair)")
 			return
 		}
-		h(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c)))
+		h(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
+	})
+}
+
+// webOnly accepts web UI sessions only: they are the PC owner.
+func (s *Server) webOnly(h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := s.webSession(r)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "log in to the web UI first")
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, principal{web: sess})))
 	})
 }
 
@@ -212,34 +366,30 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, e)
 }
 
-func (s *Server) storeError(w http.ResponseWriter, err error) {
+func (s *Server) providerError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, catalog.ErrNotFound):
+	case errors.Is(err, provider.ErrUnknownProvider):
+		writeError(w, http.StatusNotFound, "unknown_provider", err.Error())
+	case errors.Is(err, provider.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, catalog.ErrInvalidID):
+	case errors.Is(err, provider.ErrInvalidID):
 		writeError(w, http.StatusBadRequest, "invalid_id", err.Error())
-	case errors.Is(err, catalog.ErrAlreadyInstalled):
+	case errors.Is(err, provider.ErrAlreadyInstalled):
 		writeError(w, http.StatusConflict, "already_installed", err.Error())
-	case errors.Is(err, catalog.ErrNotInstalled):
+	case errors.Is(err, provider.ErrNotInstalled):
 		writeError(w, http.StatusConflict, "not_installed", err.Error())
-	case errors.Is(err, catalog.ErrBusy):
+	case errors.Is(err, provider.ErrBusy):
 		writeError(w, http.StatusConflict, "busy", err.Error())
-	case errors.Is(err, catalog.ErrUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", err.Error())
+	case errors.Is(err, provider.ErrNotRunning):
+		writeError(w, http.StatusConflict, "not_running", err.Error())
+	case errors.Is(err, provider.ErrNotSupported):
+		writeError(w, http.StatusNotImplemented, "not_supported", err.Error())
+	case errors.Is(err, provider.ErrUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "provider_unavailable", err.Error())
 	default:
-		s.Log.Error("store error", "err", err)
+		s.Log.Error("provider error", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 	}
-}
-
-func (s *Server) store(w http.ResponseWriter, name string) catalog.Store {
-	for _, st := range s.Stores {
-		if st.Name() == name {
-			return st
-		}
-	}
-	writeError(w, http.StatusNotFound, "unknown_store", fmt.Sprintf("unknown store %q", name))
-	return nil
 }
 
 func decodeBody(r *http.Request, v any) error {
@@ -247,16 +397,16 @@ func decodeBody(r *http.Request, v any) error {
 	return dec.Decode(v)
 }
 
+// decodeStrict decodes at most limit bytes and rejects unknown fields, so a
+// misspelled setting is reported instead of ignored.
+func decodeStrict(r *http.Request, v any, limit int64) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
 // ---------------------------------------------------------------------------
 // Public handlers
-
-func (s *Server) storeNames() []string {
-	names := make([]string, 0, len(s.Stores))
-	for _, st := range s.Stores {
-		names = append(names, st.Name())
-	}
-	return names
-}
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	_, paired := s.Auth.Authenticate(bearer(r))
@@ -265,7 +415,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"id":          s.Info.ID,
 		"version":     version.Version,
 		"api_version": version.APIVersion,
-		"stores":      s.storeNames(),
+		"providers":   s.Providers.IDs(),
 		"fingerprint": s.Info.Fingerprint,
 		"sunshine_id": s.Info.SunshineID,
 		"paired":      paired,
@@ -292,6 +442,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("pairing requested: confirm the PIN shown on the device with `sunlight pair approve <PIN>`",
 		"client", req.Name, "addr", req.Addr, "request", req.ID)
+	s.Events.Publish(events.PairingRequested, map[string]any{"id": req.ID, "name": req.Name, "expires_at": req.ExpiresAt})
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"pair_id":     req.ID,
 		"expires_at":  req.ExpiresAt,
@@ -321,95 +472,184 @@ func (s *Server) handlePairStatus(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // Authenticated handlers
 
-func (s *Server) handleGames(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"providers": s.Providers.Infos()})
+}
+
+// gameFilter reads ?provider=, ?installed=, ?category= and ?tag=
+// (repeatable, all must match) and ?q= (name search).
+func (s *Server) gameFilter(w http.ResponseWriter, r *http.Request) (provider.Filter, bool) {
 	q := r.URL.Query()
-	opts := catalog.ListOptions{Refresh: q.Get("refresh") == "true" || q.Get("refresh") == "1"}
-	storeFilter := q.Get("store")
-	installed := q.Get("installed")
-	games := []catalog.Game{}
-	for _, st := range s.Stores {
-		if storeFilter != "" && st.Name() != storeFilter {
-			continue
-		}
-		gs, err := st.Games(r.Context(), opts)
-		if err != nil {
-			s.storeError(w, err)
-			return
-		}
-		for _, g := range gs {
-			if (installed == "true" && !g.Installed) || (installed == "false" && g.Installed) {
-				continue
-			}
-			games = append(games, g)
+	f := provider.Filter{Provider: q.Get("provider"), Categories: q["category"], Tags: q["tag"], Query: q.Get("q")}
+	if f.Provider != "" {
+		if _, ok := s.Providers.Get(f.Provider); !ok {
+			writeError(w, http.StatusNotFound, "unknown_provider", fmt.Sprintf("unknown provider %q", f.Provider))
+			return f, false
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"games": games})
+	switch q.Get("installed") {
+	case "true", "1":
+		t := true
+		f.Installed = &t
+	case "false", "0":
+		v := false
+		f.Installed = &v
+	}
+	return f, true
+}
+
+func (s *Server) handleGames(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	opts := provider.ListOptions{Refresh: q.Get("refresh") == "true" || q.Get("refresh") == "1"}
+	f, ok := s.gameFilter(w, r)
+	if !ok {
+		return
+	}
+	games, err := s.Providers.Games(r.Context(), f, opts)
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"games": publicGames(games)})
+}
+
+// handleCategories counts the categories and tags of the games matching the
+// same filters as /v1/games.
+func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
+	f, ok := s.gameFilter(w, r)
+	if !ok {
+		return
+	}
+	games, err := s.Providers.Games(r.Context(), f, provider.ListOptions{})
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	cats, tags := provider.Facets(games)
+	writeJSON(w, http.StatusOK, map[string]any{"categories": cats, "tags": tags})
+}
+
+// language picks the metadata language: ?lang=, then Accept-Language.
+func language(r *http.Request) string {
+	if l := r.URL.Query().Get("lang"); l != "" {
+		return l
+	}
+	al := r.Header.Get("Accept-Language")
+	if al == "" {
+		return ""
+	}
+	first, _, _ := strings.Cut(al, ",")
+	first, _, _ = strings.Cut(first, ";")
+	return strings.TrimSpace(first)
 }
 
 func (s *Server) handleGame(w http.ResponseWriter, r *http.Request) {
-	st := s.store(w, r.PathValue("store"))
-	if st == nil {
-		return
-	}
-	g, err := st.Game(r.Context(), r.PathValue("id"))
+	q := r.URL.Query()
+	g, err := s.Providers.Game(r.Context(), r.PathValue("provider"), r.PathValue("id"), provider.GameOptions{
+		Details:  q.Get("details") != "false" && q.Get("details") != "0",
+		Language: language(r),
+	})
 	if err != nil {
-		s.storeError(w, err)
+		s.providerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, g)
+	writeJSON(w, http.StatusOK, PublicGame(g))
+}
+
+func clientName(r *http.Request) string {
+	p, _ := r.Context().Value(ctxKey{}).(principal)
+	return p.name()
 }
 
 func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
-	st := s.store(w, r.PathValue("store"))
-	if st == nil {
+	p, id := r.PathValue("provider"), r.PathValue("id")
+	in, err := s.Providers.Installer(p)
+	if err != nil {
+		s.providerError(w, err)
 		return
 	}
-	c, _ := r.Context().Value(ctxKey{}).(auth.Client)
-	s.Log.Info("install", "store", st.Name(), "id", r.PathValue("id"), "client", c.Name)
-	d, err := st.Install(r.Context(), r.PathValue("id"))
+	s.Log.Info("install", "provider", p, "id", id, "client", clientName(r))
+	d, err := in.Install(r.Context(), id)
 	if err != nil {
-		s.storeError(w, err)
+		s.providerError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, d)
 }
 
 func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
-	st := s.store(w, r.PathValue("store"))
-	if st == nil {
+	p, id := r.PathValue("provider"), r.PathValue("id")
+	in, err := s.Providers.Installer(p)
+	if err != nil {
+		s.providerError(w, err)
 		return
 	}
-	c, _ := r.Context().Value(ctxKey{}).(auth.Client)
-	s.Log.Info("uninstall", "store", st.Name(), "id", r.PathValue("id"), "client", c.Name)
-	if err := st.Uninstall(r.Context(), r.PathValue("id")); err != nil {
-		s.storeError(w, err)
+	s.Log.Info("uninstall", "provider", p, "id", id, "client", clientName(r))
+	if err := in.Uninstall(r.Context(), id); err != nil {
+		s.providerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"store": st.Name(), "id": r.PathValue("id"), "state": catalog.StateUninstalling})
+	writeJSON(w, http.StatusAccepted, map[string]any{"provider": p, "id": id, "state": provider.StateUninstalling})
 }
 
-func (s *Server) downloads() []catalog.Download {
-	out := []catalog.Download{}
-	for _, st := range s.Stores {
-		out = append(out, st.Downloads()...)
+// handleLaunch queues the game for the generic Sunshine app: the client then
+// starts a stream of SunshineApp, whose command (`sunlight launch`) takes it.
+func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
+	if s.Sessions == nil {
+		writeError(w, http.StatusNotImplemented, "not_supported", "launching is disabled on this server")
+		return
 	}
-	return out
+	p, id := r.PathValue("provider"), r.PathValue("id")
+	s.Log.Info("launch requested", "provider", p, "id", id, "client", clientName(r))
+	pending, err := s.Sessions.RequestLaunch(r.Context(), p, id, clientName(r))
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"pending":      pending,
+		"sunshine_app": s.SunshineApp,
+	})
+}
+
+func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
+	if s.Sessions == nil {
+		writeError(w, http.StatusNotImplemented, "not_supported", "launching is disabled on this server")
+		return
+	}
+	p, id := r.PathValue("provider"), r.PathValue("id")
+	if _, ok := s.Providers.Get(p); !ok {
+		writeError(w, http.StatusNotFound, "unknown_provider", fmt.Sprintf("unknown provider %q", p))
+		return
+	}
+	s.Log.Info("stop requested", "provider", p, "id", id, "client", clientName(r))
+	n, err := s.Sessions.StopGame(r.Context(), p, id)
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"provider": p, "id": id, "stopped": n})
+}
+
+func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"sessions": []session.Session{}}
+	if s.Sessions != nil {
+		out["sessions"] = s.Sessions.Sessions()
+		if p, ok := s.Sessions.PendingLaunch(); ok {
+			out["pending"] = p
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"downloads": s.downloads()})
+	writeJSON(w, http.StatusOK, map[string]any{"downloads": s.Providers.Downloads()})
 }
 
 func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
-	libs := []catalog.Library{}
-	stores := map[string]any{}
-	for _, st := range s.Stores {
-		l, err := st.Libraries(r.Context())
-		if err != nil {
-			s.Log.Warn("libraries", "store", st.Name(), "err", err)
-		}
-		libs = append(libs, l...)
-		stores[st.Name()] = st.Status(r.Context())
+	providers := map[string]any{}
+	for _, p := range s.Providers.Providers() {
+		providers[p.ID()] = p.Status(r.Context())
 	}
 	host, _ := os.Hostname()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -420,8 +660,8 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
 		"hostname":       host,
 		"uptime_seconds": int64(time.Since(s.started).Seconds()),
-		"libraries":      libs,
-		"stores":         stores,
+		"libraries":      s.Providers.Libraries(r.Context()),
+		"providers":      providers,
 	})
 }
 
@@ -443,7 +683,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, "retry: 3000\n\n")
-	writeSSE(w, events.Event{Type: "snapshot", Time: time.Now().UTC(), Data: map[string]any{"downloads": s.downloads()}})
+	snap := map[string]any{"downloads": s.Providers.Downloads(), "sessions": []session.Session{}}
+	if s.Sessions != nil {
+		snap["sessions"] = s.Sessions.Sessions()
+	}
+	writeSSE(w, events.Event{Type: "snapshot", Time: time.Now().UTC(), Data: snap})
 	flusher.Flush()
 
 	tick := time.NewTicker(s.Heartbeat)

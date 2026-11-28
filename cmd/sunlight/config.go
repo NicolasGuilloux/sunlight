@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -84,12 +85,25 @@ func defaultDataDir() string {
 	return ".sunlight"
 }
 
-func newLogger(level string) *slog.Logger {
+func newLogger(level string) *slog.Logger { return newLoggerTo(level, os.Stderr) }
+
+func newLoggerTo(level string, w io.Writer) *slog.Logger {
 	var lv slog.Level
 	if err := lv.UnmarshalText([]byte(level)); err != nil {
 		lv = slog.LevelInfo
 	}
-	l := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
+	l := slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: lv}))
 	slog.SetDefault(l)
 	return l
+}
+
+// openLogFile appends to path, starting over when it grew past 10 MB.
+func openLogFile(path string) (*os.File, error) {
+	if fi, err := os.Stat(path); err == nil && fi.Size() > 10<<20 {
+		os.Rename(path, path+".old")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 }

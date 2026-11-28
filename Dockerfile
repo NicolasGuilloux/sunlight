@@ -27,8 +27,9 @@ WORKDIR /data
 ENV SUNLIGHT_DATA_DIR=/data \
     SUNLIGHT_AGENT_SOCKET=/run/sunlight/agent.sock \
     SUNLIGHT_EXPORT_BINARY=/run/sunlight/sunlight \
+    SUNLIGHT_CONTROL_SOCKET=/run/sunlight/control.sock \
     HOME=/home/default
 VOLUME ["/data"]
-EXPOSE 47900/tcp
+EXPOSE 47900/tcp 47901/tcp
 ENTRYPOINT ["/usr/local/bin/sunlight"]
 CMD ["serve"]

@@ -13,42 +13,67 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/api"
+	"github.com/NicolasGuilloux/sunlight/internal/artwork"
 	"github.com/NicolasGuilloux/sunlight/internal/auth"
-	"github.com/NicolasGuilloux/sunlight/internal/catalog"
+	"github.com/NicolasGuilloux/sunlight/internal/cache"
+	"github.com/NicolasGuilloux/sunlight/internal/custom"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/lichii"
+	"github.com/NicolasGuilloux/sunlight/internal/logbuf"
+	"github.com/NicolasGuilloux/sunlight/internal/mcp"
 	"github.com/NicolasGuilloux/sunlight/internal/mdns"
+	"github.com/NicolasGuilloux/sunlight/internal/metadata"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/service"
+	"github.com/NicolasGuilloux/sunlight/internal/session"
+	"github.com/NicolasGuilloux/sunlight/internal/settings"
 	"github.com/NicolasGuilloux/sunlight/internal/steam"
 	"github.com/NicolasGuilloux/sunlight/internal/tlscert"
 	"github.com/NicolasGuilloux/sunlight/internal/version"
+	"github.com/NicolasGuilloux/sunlight/internal/web"
 )
 
 // DefaultPort stays clear of Sunshine's ports (47984-48010).
 const DefaultPort = 47900
 
 type serveConfig struct {
-	Listen        string
-	DataDir       string
-	Name          string
-	LogLevel      string
-	SteamRoot     string
-	SteamAPIKey   string
-	SteamID       string
-	PathMap       string
-	Launcher      string
-	SteamCmd      string
-	SteamPipe     string
-	AgentSocket   string
-	ConfirmCmd    string
-	ConfirmDelay  time.Duration
-	AllowCIDR     string
-	AllowAny      bool
-	MDNS          bool
-	SunshineState string
-	ExportBinary  string
+	Listen          string
+	DataDir         string
+	Name            string
+	LogLevel        string
+	SteamRoot       string
+	SteamAPIKey     string
+	SteamID         string
+	PathMap         string
+	Launcher        string
+	SteamCmd        string
+	SteamPipe       string
+	AgentSocket     string
+	ConfirmCmd      string
+	ConfirmDelay    time.Duration
+	AllowCIDR       string
+	AllowAny        bool
+	MDNS            bool
+	SunshineState   string
+	ExportBinary    string
+	ControlSocket   string
+	SunshineApp     string
+	SteamLaunchArgs string
+	SGDBKey         string
+	IGDBClientID    string
+	IGDBSecret      string
+	ArtworkPrefer   string
+	Language        string
+	Web             bool
+	WebPassword     string
+	HideConsole     bool
+	LogFile         string
+	MCP             bool
+	MCPListen       string
 }
 
 func parseServe(args []string) (serveConfig, error) {
@@ -74,10 +99,65 @@ func parseServe(args []string) (serveConfig, error) {
 	f.Bool(&c.MDNS, "mdns", true, "advertise _moonshine._tcp over mDNS")
 	f.String(&c.SunshineState, "sunshine-state", "", "path to sunshine_state.json, to advertise the Sunshine unique id")
 	f.String(&c.ExportBinary, "export-binary", "", "copy this executable to a path at startup (to run `sunlight agent` from a shared volume)")
+	f.String(&c.ControlSocket, "control-socket", "", "Unix socket where `sunlight launch` and `sunlight stop` reach the server (default <data-dir>/control.sock)")
+	f.String(&c.SunshineApp, "sunshine-app", "Sunlight", "name of the Sunshine app whose command is `sunlight launch` (returned to Moonshine)")
+	f.String(&c.SteamLaunchArgs, "steam-launch-args", "", "arguments added to every Steam game launch, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
+	readSGDB := f.Secret(&c.SGDBKey, "steamgriddb-api-key", "SteamGridDB API key, enables SteamGridDB artwork for every provider")
+	f.String(&c.IGDBClientID, "igdb-client-id", "", "Twitch client id for IGDB game metadata (can also be set in the web UI)")
+	readIGDB := f.Secret(&c.IGDBSecret, "igdb-client-secret", "Twitch client secret for IGDB game metadata")
+	f.String(&c.ArtworkPrefer, "artwork-prefer", string(provider.PreferShared), "which artwork wins when both exist: steamgriddb or provider")
+	f.String(&c.Language, "language", "en", "default language of game descriptions (ISO 639-1); clients can ask for another one")
+	f.Bool(&c.Web, "web", true, "serve the web UI on the same address")
+	readWebPw := f.Secret(&c.WebPassword, "web-password", "web UI password (otherwise generated on first start and kept hashed in the data dir)")
+	f.Bool(&c.HideConsole, "hide-console", false, "Windows: close the console window (used by the scheduled task); logs go to --log-file")
+	f.String(&c.LogFile, "log-file", "", "also write logs to this file (default <data-dir>/sunlight.log with --hide-console)")
+	f.Bool(&c.MCP, "mcp", true, "serve the MCP endpoint for AI assistants (/mcp, with tokens from the web UI)")
+	f.String(&c.MCPListen, "mcp-listen", fmt.Sprintf(":%d", DefaultPort+1), "plain HTTP address of the MCP endpoint (http://<pc>:47901/mcp), for MCP clients that refuse the self-signed certificate; empty disables it")
 	if err := f.Parse(args); err != nil {
 		return c, err
 	}
-	return c, readKey()
+	if c.ControlSocket == "" {
+		c.ControlSocket = filepath.Join(c.DataDir, "control.sock")
+	}
+	switch provider.ArtworkPreference(c.ArtworkPrefer) {
+	case provider.PreferShared, provider.PreferProvider:
+	default:
+		return c, fmt.Errorf("--artwork-prefer: want steamgriddb or provider, got %q", c.ArtworkPrefer)
+	}
+	if err := readKey(); err != nil {
+		return c, err
+	}
+	if err := readWebPw(); err != nil {
+		return c, err
+	}
+	if err := readIGDB(); err != nil {
+		return c, err
+	}
+	if c.HideConsole && c.LogFile == "" {
+		c.LogFile = filepath.Join(c.DataDir, "sunlight.log")
+	}
+	return c, readSGDB()
+}
+
+// settings is the configuration shown in the web UI, secrets redacted.
+// The service keys come from the settings store (flags or web UI).
+func (c serveConfig) settings(store *settings.Store) map[string]any {
+	set := func(v string) any {
+		if v == "" {
+			return false
+		}
+		return "set"
+	}
+	return map[string]any{
+		"listen": c.Listen, "data_dir": c.DataDir, "name": c.Name, "log_level": c.LogLevel,
+		"steam_root": c.SteamRoot, "steam_api_key": set(c.SteamAPIKey), "steam_id": c.SteamID,
+		"path_map": c.PathMap, "launcher": c.Launcher, "steam_cmd": c.SteamCmd, "agent_socket": c.AgentSocket,
+		"confirm_cmd": c.ConfirmCmd, "confirm_delay": c.ConfirmDelay.String(), "allow_cidr": c.AllowCIDR,
+		"allow_any": c.AllowAny, "mdns": c.MDNS, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp,
+		"steam_launch_args": c.SteamLaunchArgs, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
+		"igdb":           set(store.Get().IGDBClientID),
+		"artwork_prefer": c.ArtworkPrefer, "language": c.Language, "web": c.Web, "log_file": c.LogFile, "mcp": c.MCP, "mcp_listen": c.MCPListen,
+	}
 }
 
 func runServe(args []string) error {
@@ -88,11 +168,26 @@ func runServe(args []string) error {
 		}
 		return err
 	}
-	log := newLogger(cfg.LogLevel)
-	return service.Run("Sunlight", func(ctx context.Context) error { return serve(ctx, cfg, log) })
+	ring := &logbuf.Ring{Size: 1000}
+	writers := []io.Writer{ring}
+	if cfg.HideConsole {
+		hideConsole()
+	} else {
+		writers = append(writers, os.Stderr)
+	}
+	if cfg.LogFile != "" {
+		f, err := openLogFile(cfg.LogFile)
+		if err != nil {
+			return fmt.Errorf("--log-file: %w", err)
+		}
+		defer f.Close()
+		writers = append(writers, f)
+	}
+	log := newLoggerTo(cfg.LogLevel, io.MultiWriter(writers...))
+	return service.Run("Sunlight", func(ctx context.Context) error { return serve(ctx, cfg, log, ring) })
 }
 
-func serve(ctx context.Context, cfg serveConfig, log *slog.Logger) error {
+func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.Ring) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
 	}
@@ -131,20 +226,101 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	webCache := &cache.Dir{Path: filepath.Join(cfg.DataDir, "cache")}
 	st, err := steam.New(steam.Config{
-		Root:      cfg.SteamRoot,
-		PathMap:   pm,
-		WebAPIKey: cfg.SteamAPIKey,
-		SteamID64: cfg.SteamID,
-		Launcher:  launcher,
-		Events:    broker,
-		Log:       log,
+		Root:       cfg.SteamRoot,
+		PathMap:    pm,
+		WebAPIKey:  cfg.SteamAPIKey,
+		SteamID64:  cfg.SteamID,
+		Launcher:   launcher,
+		Events:     broker,
+		Log:        log,
+		ClientCmd:  cfg.SteamCmd,
+		LaunchArgs: cfg.SteamLaunchArgs,
+		Cache:      webCache,
+		Language:   cfg.Language,
 	})
 	if err != nil {
 		return err
 	}
 	log.Info("steam found", "root", st.Root(), "launcher", launcher.Name(), "web_api", cfg.SteamAPIKey != "")
-	go st.Run(ctx)
+
+	registry, err := provider.NewRegistry(st)
+	if err != nil {
+		return err
+	}
+	registry.Log = log
+	registry.DefaultLanguage = cfg.Language
+
+	// Custom providers: games added by hand, Lichii, providers sent over MCP.
+	home, _ := os.UserHomeDir()
+	customs := &custom.Manager{
+		Dir:      filepath.Join(cfg.DataDir, "providers"),
+		Registry: registry,
+		Env:      custom.Env{Home: home, SteamRoot: st.Root(), Log: log},
+		Types:    map[string]custom.Type{lichii.TypeName: lichii.Type()},
+		Reserved: func(id string) bool { return id == steam.ProviderID },
+		OnChange: func() { broker.Publish(events.LibraryChanged, nil) },
+	}
+	if err := customs.Load(); err != nil {
+		return fmt.Errorf("custom providers: %w", err)
+	}
+	// Service keys: flags and environment win, the web UI sets the others.
+	store, err := settings.Open(filepath.Join(cfg.DataDir, "settings.json"), settings.Values{
+		SteamGridDBKey: cfg.SGDBKey, IGDBClientID: cfg.IGDBClientID, IGDBClientSecret: cfg.IGDBSecret})
+	if err != nil {
+		return err
+	}
+	registry.ArtworkPrefer = provider.ArtworkPreference(cfg.ArtworkPrefer)
+	sgdb := &artwork.SteamGridDB{KeyFunc: func() string { return store.Get().SteamGridDBKey }}
+	artRes := &artwork.Resolver{Client: sgdb, Cache: webCache, Events: broker, Log: log}
+	registry.Artwork = artRes // ignored while no key is set
+	go artRes.Run(ctx)
+	igdb := &metadata.IGDB{Credentials: func() (string, string) {
+		v := store.Get()
+		return v.IGDBClientID, v.IGDBClientSecret
+	}}
+	metaRes := &metadata.Resolver{
+		Sources: []metadata.Source{
+			&metadata.SteamStore{Details: func(ctx context.Context, appid uint32, lang string) (provider.Details, error) {
+				return st.Details(ctx, strconv.FormatUint(uint64(appid), 10), lang)
+			}},
+			igdb,
+		},
+		Cache: webCache, Events: broker, Log: log,
+	}
+	registry.Metadata = metaRes
+	go metaRes.Run(ctx)
+	store.Checks = settings.Checks{SteamGridDB: sgdb.Check, IGDB: igdb.Check}
+	store.OnChange = func(v settings.Values) {
+		log.Info("service keys changed", "steamgriddb", v.SteamGridDBKey != "", "igdb", v.IGDBClientID != "")
+		broker.Publish(events.LibraryChanged, nil) // clients refetch: artwork and metadata get queued
+	}
+	log.Info("artwork and metadata", "steamgriddb", store.Get().SteamGridDBKey != "", "igdb", igdb.Enabled(), "prefer", cfg.ArtworkPrefer)
+	registry.Run(ctx)
+
+	// Sessions: `sunlight launch` (run by Sunshine) asks for launch plans on
+	// the control socket.
+	runner := &session.Runner{Log: log}
+	sessions := &session.Manager{
+		Planner: registry,
+		Events:  broker,
+		Log:     log,
+		LocalStop: func(_ context.Context, plan provider.LaunchPlan) (bool, error) {
+			return runner.Stop(plan)
+		},
+	}
+	registry.Sessions = sessions
+	ctlLn, err := session.Listen(cfg.ControlSocket)
+	if err != nil {
+		return fmt.Errorf("control socket: %w", err)
+	}
+	go func() {
+		if err := sessions.Serve(ctx, ctlLn); err != nil {
+			log.Error("control socket", "err", err)
+		}
+	}()
+	log.Info("control socket ready for `sunlight launch`", "socket", cfg.ControlSocket)
 
 	authm, err := auth.Open(filepath.Join(cfg.DataDir, "state.json"))
 	if err != nil {
@@ -158,14 +334,55 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger) error {
 	sunshineID := readSunshineID(cfg.SunshineState, st.Root())
 
 	srv := &api.Server{
-		Stores:     []catalog.Store{st},
-		Auth:       authm,
-		Events:     broker,
-		Log:        log,
-		Info:       api.Info{Name: cfg.Name, ID: authm.ServerID(), Fingerprint: fp, SunshineID: sunshineID},
-		AdminToken: auth.NewSecret(),
-		Allowed:    allowed,
-		AllowAny:   cfg.AllowAny,
+		Providers:   registry,
+		Sessions:    sessions,
+		SunshineApp: cfg.SunshineApp,
+		Auth:        authm,
+		Events:      broker,
+		Log:         log,
+		Info:        api.Info{Name: cfg.Name, ID: authm.ServerID(), Fingerprint: fp, SunshineID: sunshineID},
+		AdminToken:  auth.NewSecret(),
+		Allowed:     allowed,
+		AllowAny:    cfg.AllowAny,
+		Settings:    func() any { return cfg.settings(store) },
+		Services:    store,
+	}
+	if ring != nil {
+		srv.Logs = ring.Lines
+	}
+	srv.Custom = customs
+	if cfg.MCP {
+		tokens, err := web.OpenTokens(filepath.Join(cfg.DataDir, "mcp.json"))
+		if err != nil {
+			return fmt.Errorf("mcp.json: %w", err)
+		}
+		srv.Tokens = tokens
+		srv.MCP = &mcp.Server{
+			Backend: mcp.Backend{
+				Registry:    registry,
+				Sessions:    sessions,
+				Custom:      customs,
+				Logs:        srv.Logs,
+				Settings:    srv.Settings,
+				Services:    store,
+				SunshineApp: cfg.SunshineApp,
+				PublicGame:  api.PublicGame,
+				Info: func() map[string]any {
+					return map[string]any{"name": cfg.Name, "version": version.Version, "api_version": version.APIVersion,
+						"fingerprint": fp, "sunshine_app": cfg.SunshineApp, "data_dir": cfg.DataDir}
+				},
+			},
+			Name:    "sunlight",
+			Version: version.Version,
+			Log:     log,
+		}
+	}
+	if cfg.Web {
+		wa, err := setupWeb(cfg, log)
+		if err != nil {
+			return err
+		}
+		srv.Web = wa
 	}
 
 	ln, err := net.Listen("tcp", cfg.Listen)
@@ -194,11 +411,32 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger) error {
 	}
 	defer os.Remove(adminFile)
 
-	errc := make(chan error, 2)
+	// MCP over plain HTTP: most MCP clients cannot pin a self-signed
+	// certificate. Tokens only, LAN filter.
+	var mcpSrv *http.Server
+	var mcpLn net.Listener
+	if srv.MCP != nil && cfg.MCPListen != "" {
+		mcpLn, err = net.Listen("tcp", cfg.MCPListen)
+		if err != nil {
+			return fmt.Errorf("--mcp-listen: %w", err)
+		}
+		srv.MCPHTTPPort = mcpLn.Addr().(*net.TCPAddr).Port
+		mcpSrv = &http.Server{Handler: srv.MCPHTTPHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)}
+	}
+
+	errc := make(chan error, 3)
 	go func() { errc <- httpSrv.ServeTLS(ln, "", "") }()
 	go func() { errc <- admSrv.Serve(admLn) }()
+	if mcpSrv != nil {
+		go func() { errc <- mcpSrv.Serve(mcpLn) }()
+		log.Info("MCP over HTTP", "url", fmt.Sprintf("http://%s:%d/mcp", cfg.Name, srv.MCPHTTPPort))
+	}
 	log.Info("sunlight listening", "version", version.Version, "addr", ln.Addr().String(),
 		"fingerprint", fp, "data_dir", cfg.DataDir, "paired_clients", len(authm.Clients()))
+	if cfg.Web {
+		log.Info("web UI", "url", fmt.Sprintf("https://%s:%d/", cfg.Name, port))
+	}
 
 	if cfg.MDNS {
 		adv, err := mdns.Start(mdns.Service{Instance: cfg.Name, Port: port, TXT: map[string]string{
@@ -206,7 +444,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger) error {
 			"fp":          fp,
 			"api":         strconv.Itoa(version.APIVersion),
 			"version":     version.Version,
-			"stores":      "steam",
+			"providers":   strings.Join(registry.IDs(), ","),
 			"sunshine_id": sunshineID,
 		}})
 		if err != nil {
@@ -228,6 +466,9 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	admSrv.Shutdown(shutdownCtx)
+	if mcpSrv != nil {
+		mcpSrv.Shutdown(shutdownCtx)
+	}
 	// SSE streams never end on their own; close rather than wait.
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		httpSrv.Close()
@@ -317,4 +558,29 @@ func sunshineStateCandidates(steamRoot string) []string {
 		`C:\Program Files\Sunshine\config\sunshine_state.json`,
 	)
 	return out
+}
+
+// setupWeb opens the web UI password store. --web-password wins; without a
+// password, one is generated on the first start and logged once.
+func setupWeb(cfg serveConfig, log *slog.Logger) (*web.Auth, error) {
+	wa, err := web.Open(filepath.Join(cfg.DataDir, "web.json"))
+	if err != nil {
+		return nil, fmt.Errorf("web.json: %w", err)
+	}
+	switch {
+	case cfg.WebPassword != "":
+		if !wa.Matches(cfg.WebPassword) {
+			if err := wa.SetPassword(cfg.WebPassword); err != nil {
+				return nil, fmt.Errorf("--web-password: %w", err)
+			}
+		}
+	case !wa.HasPassword():
+		pw := web.GeneratePassword()
+		if err := wa.SetPassword(pw); err != nil {
+			return nil, err
+		}
+		log.Warn("web UI password generated, shown only this once (change it in the web UI or with `sunlight web reset-password`)",
+			"password", pw)
+	}
+	return wa, nil
 }
