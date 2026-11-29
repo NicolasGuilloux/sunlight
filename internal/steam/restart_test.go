@@ -198,3 +198,27 @@ func TestRestartCmd(t *testing.T) {
 		t.Error("failing restart command accepted")
 	}
 }
+
+// After the restart the client needs a while before it takes the stub over
+// (40 s on steam-headless): no install.attention before 2 minutes.
+func TestStubAttentionWaitsForTheClient(t *testing.T) {
+	e := newLibEnv(t, LibraryInstallManifest)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	e.s.tracker.mu.Lock()
+	e.s.tracker.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	e.s.tracker.mu.Unlock()
+	if _, err := e.s.InstallTo(context.Background(), "620", e.in.Root); err != nil {
+		t.Fatal(err)
+	}
+	e.waitRestarts(t, 1)
+	e.s.tracker.Scan()
+	clock.Add(int64(time.Minute))
+	e.s.tracker.Scan()
+	e.noEvent(t, events.InstallAttention)
+	clock.Add(int64(90 * time.Second))
+	e.s.tracker.Scan()
+	if d := e.event(t, events.InstallAttention).Data.(provider.Download); d.Hint != hintStubAttention {
+		t.Errorf("attention %+v", d)
+	}
+}

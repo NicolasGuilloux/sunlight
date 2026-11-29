@@ -165,6 +165,11 @@ func TestLiveProgressFromStaging(t *testing.T) {
 	if p.BytesStaged < 32<<20 || p.BytesStaged > 34<<20 || p.BytesDownloaded != int64(float64(p.BytesStaged)/stage*download) || p.SpeedBps <= 0 || p.ETASeconds <= 0 {
 		t.Errorf("progress %+v", p)
 	}
+	// The speed counts from the update's start (2 s), not from when the
+	// app appeared (3 s).
+	if want := float64(p.BytesDownloaded) / 2; p.SpeedBps < 0.95*want || p.SpeedBps > 1.05*want {
+		t.Errorf("speed %v, want %v", p.SpeedBps, want)
+	}
 	select {
 	case <-e.evs:
 	default:

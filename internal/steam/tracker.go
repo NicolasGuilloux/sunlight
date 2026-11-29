@@ -272,7 +272,13 @@ func (t *Tracker) Scan() error {
 		la := t.cl.Apps[id]
 		liveActive := la.active() && m.State() != provider.StateInstalled
 		if liveActive {
-			m = t.overlay(id, m, la, seenPath[id], now)
+			var fresh bool
+			if m, fresh = t.overlay(id, m, la, seenPath[id], now); fresh {
+				// Measure the speed from the update's start, not from
+				// when the app appeared (seen on Mewenn: a first ETA of
+				// 53 minutes for a 16 s download).
+				prevBytes, a.lastBytes, a.lastChange, a.speed = m.BytesDownloaded, m.BytesDownloaded, now, 0
+			}
 		} else {
 			delete(t.live, id)
 		}
@@ -382,7 +388,7 @@ func (t *Tracker) Scan() error {
 			if !req.uninstall {
 				pub(events.InstallExpired, ref)
 			}
-		case age >= t.AttentionAfter && !req.attention:
+		case age >= t.attentionAfter(req) && !req.attention:
 			req.attention = true
 			if a := t.apps[id]; a != nil {
 				pub(events.InstallAttention, t.download(a))
@@ -397,6 +403,18 @@ func (t *Tracker) Scan() error {
 	}
 	t.scanned = true
 	return err
+}
+
+// stubAttentionAfter: after its restart, the client takes a stub over
+// only once it has started (40 s on steam-headless, 2026-11-29).
+const stubAttentionAfter = 2 * time.Minute
+
+// attentionAfter is how long req may wait before install.attention.
+func (t *Tracker) attentionAfter(req *request) time.Duration {
+	if req.stubPath != "" {
+		return max(t.AttentionAfter, stubAttentionAfter)
+	}
+	return t.AttentionAfter
 }
 
 const attentionHint = "No reaction from Steam yet: the client may be showing a dialog that needs a click on the PC."

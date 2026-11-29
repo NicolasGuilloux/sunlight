@@ -18,11 +18,14 @@ import (
 // the download; else the log's download rate integrated over time (at most
 // 99 %). Verifying and committing count as fully downloaded. Called with
 // t.mu held.
-func (t *Tracker) overlay(id uint32, m AppManifest, la *logApp, manifestPath string, now time.Time) AppManifest {
+// fresh is true on the first sample of an update: the speed starts from
+// there.
+func (t *Tracker) overlay(id uint32, m AppManifest, la *logApp, manifestPath string, now time.Time) (_ AppManifest, fresh bool) {
 	lt := t.live[id]
 	if lt == nil || !lt.started.Equal(la.Started) {
 		lt = &liveTrack{started: la.Started, at: now}
 		t.live[id] = lt
+		fresh = true
 	}
 	m.BytesToDownload, m.BytesToStage = la.Download, la.Stage
 	var done, staged int64
@@ -53,7 +56,7 @@ func (t *Tracker) overlay(id uint32, m AppManifest, la *logApp, manifestPath str
 	lt.at = now
 	m.BytesDownloaded = max(m.BytesDownloaded, min(done, la.Download))
 	m.BytesStaged = max(m.BytesStaged, min(staged, la.Stage))
-	return m
+	return m, fresh
 }
 
 // dependencyOf says whether app id is a dependency (a Steam runtime or
