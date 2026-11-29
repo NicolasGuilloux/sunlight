@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,11 +56,15 @@ func appInfoWithDepots(appid uint32, name, installdir string, depots map[string]
 }
 
 type libEnv struct {
-	s       *Provider
-	l       *fakeLauncher
-	in      steamtest.Install
-	prompts *prompt.Manager
-	evs     <-chan events.Event
+	s        *Provider
+	l        *fakeLauncher
+	restarts atomic.Int32
+	failNext atomic.Bool
+	running  atomic.Uint32                 // app id of the running Steam game
+	gate     atomic.Pointer[chan struct{}] // the next restart waits for it to close
+	in       steamtest.Install
+	prompts  *prompt.Manager
+	evs      <-chan events.Event
 }
 
 // newLibEnv: a Steam root (500 GiB free) and a second library "Games"
@@ -105,13 +110,38 @@ func newLibEnv(t *testing.T, mode string) *libEnv {
 	evs, stop := b.Subscribe(64)
 	t.Cleanup(stop)
 	l := &fakeLauncher{}
-	s, err := New(Config{Root: in.Root, Launcher: l, Events: b, Language: "fr", LibraryInstall: mode})
+	s, err := New(Config{Root: in.Root, Launcher: l, Events: b, Language: "fr", LibraryInstall: mode,
+		RestartDelay: time.Millisecond, RestartPoll: 5 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pm := prompt.NewManager(b, "fr", nil)
 	s.SetPrompter(pm)
-	return &libEnv{s: s, l: l, in: in, prompts: pm, evs: evs}
+	e := &libEnv{s: s, l: l, in: in, prompts: pm, evs: evs}
+	s.restart = func(context.Context) error {
+		e.restarts.Add(1)
+		if g := e.gate.Swap(nil); g != nil {
+			<-*g // held by the test
+		}
+		if e.failNext.Swap(false) {
+			return errors.New("restart failed")
+		}
+		return nil
+	}
+	s.gameRunning = func(string) uint32 { return e.running.Load() }
+	return e
+}
+
+// waitRestarts waits until the client was restarted n times.
+func (e *libEnv) waitRestarts(t *testing.T, n int) {
+	t.Helper()
+	for i := 0; i < 200 && int(e.restarts.Load()) < n; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // no extra restart
+	if got := int(e.restarts.Load()); got != n {
+		t.Fatalf("%d client restarts, want %d", got, n)
+	}
 }
 
 // event waits for an event of type typ, skipping others.
@@ -145,17 +175,6 @@ func (e *libEnv) noEvent(t *testing.T, typ string) {
 	}
 }
 
-// waitSent waits until the launcher got n URIs (the prompt goroutine is done).
-func (e *libEnv) waitSent(t *testing.T, n int) {
-	t.Helper()
-	for i := 0; i < 200 && len(e.l.sent()) < n; i++ {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := e.l.sent(); len(got) != n {
-		t.Fatalf("uris %v, want %d", got, n)
-	}
-}
-
 func waitFile(t *testing.T, path string) {
 	t.Helper()
 	for i := 0; i < 200; i++ {
@@ -186,8 +205,8 @@ func TestLibraryPromptFlow(t *testing.T) {
 	if ev := e.event(t, events.InstallRequested); ev.Data.(provider.Download).PromptID != d.PromptID {
 		t.Errorf("install.requested %+v", ev)
 	}
-	if len(e.l.sent()) != 0 {
-		t.Errorf("steam called before the answer: %v", e.l.sent())
+	if len(e.l.sent()) != 0 || e.restarts.Load() != 0 {
+		t.Errorf("steam called before the answer: %v, %d restarts", e.l.sent(), e.restarts.Load())
 	}
 	// Idempotent while the prompt is open.
 	if d2, _ := e.s.Install(ctx, "620"); d2.PromptID != d.PromptID {
@@ -221,15 +240,15 @@ func TestLibraryPromptFlow(t *testing.T) {
 		t.Errorf("answer with the full library: %v", err)
 	}
 
-	// The answer writes the stub manifest in the chosen library, then asks
-	// the client to install.
+	// The answer writes the stub manifest in the chosen library, then
+	// restarts the client (no steam://install: it would open the dialog).
 	if _, err := e.prompts.Answer(p.ID, e.in.Root, "test"); err != nil {
 		t.Fatal(err)
 	}
 	stub := ManifestPath(e.in.Root, 620)
 	waitFile(t, stub)
-	e.waitSent(t, 1)
-	if got := e.l.sent(); len(got) != 1 || got[0] != "steam://install/620" {
+	e.waitRestarts(t, 1)
+	if got := e.l.sent(); len(got) != 0 {
 		t.Errorf("uris %v", got)
 	}
 	m, err := ReadAppManifest(stub)
@@ -292,8 +311,8 @@ func TestLibraryPromptCancelAndExpiry(t *testing.T) {
 	if p, _ := e.prompts.Get(d.PromptID); p.State != prompt.StateExpired {
 		t.Errorf("prompt %+v", p)
 	}
-	if len(e.l.sent()) != 0 {
-		t.Errorf("steam called: %v", e.l.sent())
+	if len(e.l.sent()) != 0 || e.restarts.Load() != 0 {
+		t.Errorf("steam called: %v, %d restarts", e.l.sent(), e.restarts.Load())
 	}
 	if _, err := os.Stat(ManifestPath(e.in.Root, 620)); err == nil {
 		t.Error("stub written")
@@ -317,7 +336,8 @@ func TestInstallToChosenLibrary(t *testing.T) {
 	if _, err := os.Stat(ManifestPath(e.in.Extra, 620)); err != nil {
 		t.Errorf("stub not in the chosen library: %v", err)
 	}
-	if got := e.l.sent(); len(got) != 1 || got[0] != "steam://install/620" {
+	e.waitRestarts(t, 1)
+	if got := e.l.sent(); len(got) != 0 {
 		t.Errorf("uris %v", got)
 	}
 	if len(e.prompts.List()) != 0 {
@@ -347,7 +367,7 @@ func TestInstallToChosenLibrary(t *testing.T) {
 		t.Errorf("prompt %+v", p)
 	}
 	waitFile(t, ManifestPath(e.in.Root, 620))
-	e.waitSent(t, 2)
+	e.waitRestarts(t, 2)
 }
 
 func TestLibraryInstallOff(t *testing.T) {

@@ -78,6 +78,11 @@ type request struct {
 	stubPath string
 	stubMod  time.Time
 	stubSize int64
+	// hold: the stub waits for a client restart (no expiry, hint shown);
+	// restarted: a client restart already happened for it.
+	hold      bool
+	holdHint  string
+	restarted bool
 }
 
 // stubPending reports whether req's stub manifest is still the one
@@ -330,8 +335,8 @@ func (t *Tracker) Scan() error {
 
 	// Requests still waiting for the client.
 	for id, req := range t.requests {
-		if req.promptID != "" {
-			continue // the prompt has its own expiry
+		if req.promptID != "" || req.hold {
+			continue // the prompt has its own expiry; the restart waits
 		}
 		age := now.Sub(req.at)
 		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: req.name}
@@ -373,11 +378,23 @@ func (t *Tracker) requestDownload(req *request) provider.Download {
 	if req.uninstall {
 		d.State = provider.StateUninstalling
 	}
-	if req.attention {
-		d.Hint = attentionHint
-	}
+	d.Hint = req.hint()
 	d.PromptID = req.promptID
 	return d
+}
+
+// hint explains a request that waits: for a restart, or with no reaction
+// from the client.
+func (req *request) hint() string {
+	switch {
+	case req.hold:
+		return req.holdHint
+	case req.attention && req.stubPath != "":
+		return hintStubAttention
+	case req.attention:
+		return attentionHint
+	}
+	return ""
 }
 
 func (t *Tracker) download(a *trackedApp) provider.Download {
@@ -396,9 +413,7 @@ func (t *Tracker) download(a *trackedApp) provider.Download {
 	}
 	if req := t.requests[a.m.AppID]; req != nil {
 		d.RequestedAt = req.at
-		if req.attention {
-			d.Hint = attentionHint
-		}
+		d.Hint = req.hint()
 		if req.uninstall && d.State != provider.StateUninstalling {
 			d.State = provider.StateUninstalling
 		}
@@ -439,6 +454,39 @@ func (t *Tracker) RequestStub(appid uint32, name, path string, mod time.Time, si
 	req := &request{appid: appid, name: name, at: t.now(), stubPath: path, stubMod: mod, stubSize: size}
 	t.requests[appid] = req
 	return t.requestDownload(req)
+}
+
+// HoldStubs marks the stub requests that still need a client restart
+// (not taken over, no restart for them yet) as waiting for it (no expiry
+// meanwhile, hint shown) and returns their app ids. restarting records
+// that the restart happens now: they will not need another.
+func (t *Tracker) HoldStubs(hint string, restarting bool) []uint32 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.defaults()
+	var ids []uint32
+	for id, req := range t.requests {
+		if req.uninstall || req.stubPath == "" || req.restarted || !req.stubPending() {
+			continue
+		}
+		req.hold, req.holdHint, req.restarted = true, hint, restarting
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+// ReleaseStubs ends the wait of HoldStubs: expiry and attention count from
+// now.
+func (t *Tracker) ReleaseStubs() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	for _, req := range t.requests {
+		if req.hold {
+			req.hold, req.holdHint, req.at, req.attention = false, "", now, false
+		}
+	}
 }
 
 // RequestCancel records that an uninstall was sent to cancel the install of

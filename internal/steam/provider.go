@@ -65,6 +65,20 @@ type Config struct {
 	// manifest, an install with several libraries asks which one through
 	// the prompter (provider.PromptUser).
 	LibraryInstall string
+	// RestartCmd restarts the Steam client in the manifest mode (shell
+	// command). Default: `<ClientCmd> -shutdown`, wait for the client to
+	// come back (restarted by a supervisor), else `<ClientCmd> -silent`.
+	RestartCmd string
+	// Busy says why the client must not restart now ("" when it may), e.g.
+	// a game session or a stream. Running Steam games are always checked.
+	Busy func() string
+	// RestartDelay gathers installs before the restart (default 5 s),
+	// RestartPoll is the recheck period while busy (default 30 s) and
+	// ClientBackTimeout how long the client may take to exit, then to come
+	// back (default 90 s each).
+	RestartDelay      time.Duration
+	RestartPoll       time.Duration
+	ClientBackTimeout time.Duration
 }
 
 // Provider implements provider.Provider for Steam: listing, install,
@@ -89,6 +103,12 @@ type Provider struct {
 	pmu      sync.Mutex
 	prompter prompt.Prompter
 	tickets  map[uint32]*prompt.Ticket // open library prompts by app
+
+	rmu            sync.Mutex
+	restartPending bool
+	restartAgain   bool
+	restart        func(context.Context) error // restartClient; tests replace it
+	gameRunning    func(root string) uint32    // runningGame; tests replace it
 }
 
 // New creates the provider. The Steam root must exist.
@@ -132,6 +152,7 @@ func New(cfg Config) (*Provider, error) {
 		return nil, err
 	}
 	s := &Provider{cfg: cfg, log: cfg.Log}
+	s.restart, s.gameRunning = s.restartClient, runningGame
 	s.tracker = &Tracker{Root: root, PathMap: cfg.PathMap, Events: cfg.Events, Log: cfg.Log}
 	s.local = &LocalOwned{Root: root, SteamID64: cfg.SteamID64, Installed: s.tracker.Manifests}
 	s.owned = s.local

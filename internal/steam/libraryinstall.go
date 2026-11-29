@@ -28,10 +28,10 @@ const (
 	// install_library is false.
 	LibraryInstallOff = "off"
 	// LibraryInstallManifest: write a stub appmanifest_<appid>.acf
-	// (StateFlags 1026, update required) in the chosen library, then send
-	// steam://install so the client downloads the game there, as an update
-	// of a game it already knows, without its dialog. Experimental until
-	// verified on a real client (see the README).
+	// (StateFlags 1026, update required) in the chosen library, then
+	// restart the client (once no game or stream runs): it loads the stub
+	// and downloads the game there, as an interrupted update, without its
+	// dialog. Verified on a real client (steam-headless, 2026-11-29).
 	LibraryInstallManifest = "manifest"
 )
 
@@ -205,8 +205,9 @@ func (s *Provider) cancelPrompt(appid uint32) {
 	}
 }
 
-// installTo writes the stub manifest in lib and asks the client to pick it
-// up. publish sends install.requested (already sent when a prompt asked).
+// installTo writes the stub manifest in lib and schedules the client
+// restart that picks it up. publish sends install.requested (already sent
+// when a prompt asked).
 func (s *Provider) installTo(ctx context.Context, appid uint32, name string, lib provider.Library, publish bool) (provider.Download, error) {
 	info, _ := s.appInfo(appid)
 	owner := ""
@@ -222,14 +223,10 @@ func (s *Provider) installTo(ctx context.Context, appid uint32, name string, lib
 		return provider.Download{}, err
 	}
 	d := s.tracker.RequestStub(appid, name, path, fi.ModTime(), fi.Size())
-	if err := s.cfg.Launcher.Open(ctx, InstallURI(appid)); err != nil {
-		s.tracker.DropRequest(appid) // removes the stub
-		if errors.Is(err, ErrNoLauncher) {
-			return provider.Download{}, fmt.Errorf("%w: %v", provider.ErrUnavailable, err)
-		}
-		return provider.Download{}, err
-	}
-	s.log.Info("install requested into a library", "appid", appid, "name", name, "library", lib.Path, "manifest", path, "launcher", s.cfg.Launcher.Name())
+	// No steam://install: the running client ignores the stub and opens
+	// its dialog. It loads the stub when it restarts (restart.go).
+	s.scheduleRestart()
+	s.log.Info("install requested into a library: steam restarts to pick it up", "appid", appid, "name", name, "library", lib.Path, "manifest", path)
 	if publish {
 		s.cfg.Events.Publish(events.InstallRequested, d)
 	}

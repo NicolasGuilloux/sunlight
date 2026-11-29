@@ -73,6 +73,7 @@ type serveConfig struct {
 	SunshineApp     string
 	SteamLaunchArgs string
 	SteamLibInstall string
+	SteamRestartCmd string
 	SGDBKey         string
 	IGDBClientID    string
 	IGDBSecret      string
@@ -114,7 +115,8 @@ func parseServe(args []string) (serveConfig, error) {
 	f.String(&c.ExportBinary, "export-binary", "", "copy this executable to a path at startup (to run `sunlight agent` from a shared volume)")
 	f.String(&c.ControlSocket, "control-socket", "", "Unix socket where `sunlight launch` and `sunlight stop` reach the server (default <data-dir>/control.sock)")
 	f.String(&c.SunshineApp, "sunshine-app", "Sunlight", "name of the Sunshine app whose command is `sunlight launch` (returned to Moonshine)")
-	f.String(&c.SteamLibInstall, "steam-library-install", steam.LibraryInstallOff, "how a Steam install goes into a chosen library: off (Steam's own dialog on the PC) or manifest (experimental: stub manifest, then steam://install; enables the library prompt and install_library)")
+	f.String(&c.SteamLibInstall, "steam-library-install", steam.LibraryInstallOff, "how a Steam install goes into a chosen library: off (Steam's own dialog on the PC) or manifest (stub manifest, then a Steam client restart once no game runs; enables the library prompt and install_library)")
+	f.String(&c.SteamRestartCmd, "steam-restart-cmd", "", "shell command restarting the Steam client for --steam-library-install manifest (default: steam -shutdown, then wait for the client to come back, else steam -silent)")
 	f.String(&c.SteamLaunchArgs, "steam-launch-args", "", "arguments added to every Steam game launch, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
 	readSGDB := f.Secret(&c.SGDBKey, "steamgriddb-api-key", "SteamGridDB API key, enables SteamGridDB artwork for every provider")
 	f.String(&c.IGDBClientID, "igdb-client-id", "", "Twitch client id for IGDB game metadata (can also be set in the web UI)")
@@ -262,6 +264,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 			ClientCmd:      cfg.SteamCmd,
 			LaunchArgs:     cfg.SteamLaunchArgs,
 			LibraryInstall: cfg.SteamLibInstall,
+			RestartCmd:     cfg.SteamRestartCmd,
 			Cache:          webCache,
 			Language:       cfg.Language,
 		})
@@ -350,6 +353,9 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		},
 	}
 	registry.Sessions = sessions
+	if st != nil {
+		st.SetBusy(steamBusy(sessions))
+	}
 	history, err := activity.Open(filepath.Join(cfg.DataDir, "activity.json"))
 	if err != nil {
 		return fmt.Errorf("play history: %w", err)

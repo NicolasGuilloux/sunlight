@@ -1,0 +1,200 @@
+package steam
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/provider"
+)
+
+// While a stream or a game runs, the restart waits: the stub stays (no
+// expiry) and the download explains why.
+func TestRestartWaitsWhileBusy(t *testing.T) {
+	e := newLibEnv(t, LibraryInstallManifest)
+	e.s.tracker.RequestTTL = 30 * time.Millisecond
+	var busy atomic.Value
+	busy.Store("a stream is running")
+	e.s.SetBusy(func() string { return busy.Load().(string) })
+	if _, err := e.s.InstallTo(context.Background(), "620", e.in.Root); err != nil {
+		t.Fatal(err)
+	}
+	waitHint(t, e.s, "a stream is running")
+	time.Sleep(50 * time.Millisecond)
+	e.s.tracker.Scan()
+	if e.restarts.Load() != 0 {
+		t.Fatal("restarted while busy")
+	}
+	if _, err := os.Stat(ManifestPath(e.in.Root, 620)); err != nil {
+		t.Fatalf("stub removed while waiting: %v", err)
+	}
+	e.noEvent(t, events.InstallExpired)
+
+	// A Steam game started outside Sunlight counts too.
+	e.running.Store(1030300)
+	busy.Store("")
+	waitHint(t, e.s, "Steam app 1030300 is running")
+	e.running.Store(0)
+	e.waitRestarts(t, 1)
+	// Released: the request expires again if the client ignores the stub.
+	e.s.tracker.Scan()
+	time.Sleep(40 * time.Millisecond)
+	e.s.tracker.Scan()
+	e.event(t, events.InstallExpired)
+}
+
+func waitHint(t *testing.T, s *Provider, want string) {
+	t.Helper()
+	var dl []provider.Download
+	for i := 0; i < 200; i++ {
+		dl = s.Downloads()
+		if len(dl) == 1 && strings.Contains(dl[0].Hint, want) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("downloads %+v, want a hint with %q", dl, want)
+}
+
+// Installs requested together share one restart; a stub written during a
+// restart gets another one, and a stub the client has not rewritten yet
+// after its restart does not.
+func TestRestartMergesInstalls(t *testing.T) {
+	e := newLibEnv(t, LibraryInstallManifest)
+	e.s.cfg.RestartDelay = 30 * time.Millisecond
+	ctx := context.Background()
+	if _, err := e.s.InstallTo(ctx, "620", e.in.Root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.InstallTo(ctx, "400", e.in.Extra); err != nil {
+		t.Fatal(err)
+	}
+	e.waitRestarts(t, 1)
+	time.Sleep(50 * time.Millisecond) // the stubs stay untouched: no second restart
+	e.waitRestarts(t, 1)
+	if _, err := e.s.Cancel(ctx, "400"); err != nil {
+		t.Fatal(err)
+	}
+
+	gate := make(chan struct{})
+	e.gate.Store(&gate)
+	if _, err := e.s.InstallTo(ctx, "570", e.in.Root); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200 && e.restarts.Load() < 2; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := e.s.InstallTo(ctx, "400", e.in.Extra); err != nil { // during the restart
+		t.Fatal(err)
+	}
+	close(gate)
+	e.waitRestarts(t, 3)
+}
+
+// A failed restart releases the stubs: they expire as usual.
+func TestRestartFailure(t *testing.T) {
+	e := newLibEnv(t, LibraryInstallManifest)
+	e.s.tracker.RequestTTL = 30 * time.Millisecond
+	e.failNext.Store(true)
+	if _, err := e.s.InstallTo(context.Background(), "620", e.in.Root); err != nil {
+		t.Fatal(err)
+	}
+	e.waitRestarts(t, 1)
+	e.s.tracker.Scan()
+	time.Sleep(40 * time.Millisecond)
+	e.s.tracker.Scan()
+	e.event(t, events.InstallExpired)
+	if _, err := os.Stat(ManifestPath(e.in.Root, 620)); err == nil {
+		t.Error("stub kept")
+	}
+}
+
+// fakeClient: a client command that records its arguments, and a client
+// process that exits on -shutdown and comes back when back is set.
+type fakeClient struct {
+	cmd, log string
+	back     atomic.Bool
+}
+
+func newFakeClient(t *testing.T) *fakeClient {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script client")
+	}
+	dir := t.TempDir()
+	f := &fakeClient{cmd: filepath.Join(dir, "steam"), log: filepath.Join(dir, "args")}
+	os.WriteFile(f.cmd, []byte("#!/bin/sh\necho \"$@\" >> '"+f.log+"'\n"), 0o755)
+	orig, origPoll := clientProcess, clientPoll
+	clientPoll = time.Millisecond
+	clientProcess = func(string) int {
+		args := f.args()
+		switch {
+		case strings.Contains(args, "-silent"):
+			return 300
+		case !strings.Contains(args, "-shutdown"):
+			return 100
+		case f.back.Load():
+			return 200
+		}
+		return 0
+	}
+	t.Cleanup(func() { clientProcess, clientPoll = orig, origPoll })
+	return f
+}
+
+func (f *fakeClient) args() string {
+	b, _ := os.ReadFile(f.log)
+	return string(b)
+}
+
+func TestRestartClientSupervised(t *testing.T) {
+	f := newFakeClient(t)
+	f.back.Store(true) // steam-headless restarts the client itself
+	s := &Provider{cfg: Config{ClientCmd: f.cmd, ClientBackTimeout: time.Second}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := s.restartClient(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.args(); got != "-shutdown\n" {
+		t.Errorf("client called with %q", got)
+	}
+}
+
+func TestRestartClientStartsIt(t *testing.T) {
+	f := newFakeClient(t)
+	s := &Provider{cfg: Config{ClientCmd: f.cmd, ClientBackTimeout: 30 * time.Millisecond}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := s.restartClient(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200 && !strings.Contains(f.args(), "-silent"); i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := f.args(); got != "-shutdown\n-silent\n" {
+		t.Errorf("client called with %q", got)
+	}
+}
+
+func TestRestartCmd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	out := filepath.Join(t.TempDir(), "ran")
+	s := &Provider{cfg: Config{RestartCmd: "echo restarted > '" + out + "'"}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := s.restartClient(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(out); string(b) != "restarted\n" {
+		t.Errorf("restart command output %q", b)
+	}
+	s.cfg.RestartCmd = "exit 3"
+	if err := s.restartClient(context.Background()); err == nil {
+		t.Error("failing restart command accepted")
+	}
+}
