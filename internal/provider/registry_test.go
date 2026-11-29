@@ -235,3 +235,75 @@ func TestRegistryEnrichment(t *testing.T) {
 		t.Error("metadata capability")
 	}
 }
+
+type fixedOverrides map[string]Override
+
+func (f fixedOverrides) Override(p, id string) Override { return f[p+"/"+id] }
+
+func TestRegistryOverrides(t *testing.T) {
+	r, art := newTestRegistry(t)
+	r.Overrides = fixedOverrides{"steam/620": {SteamGridDBID: 9, Artwork: Artwork{Hero: "https://chosen/hero"}}}
+	games, err := r.Games(context.Background(), Filter{Provider: "steam"}, ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := games[1]
+	if g.SteamGridDBID != 9 || g.Artwork.Hero != "https://chosen/hero" || g.Artwork.Portrait != "sgdb://620" {
+		t.Errorf("listed %+v", g)
+	}
+	one, err := r.Game(context.Background(), "steam", "620", GameOptions{})
+	if err != nil || one.Artwork.Hero != "https://chosen/hero" {
+		t.Errorf("game %+v %v", one.Artwork, err)
+	}
+	auto, _ := r.Game(context.Background(), "steam", "620", GameOptions{Automatic: true})
+	if auto.Artwork.Hero != "cdn://620/hero" {
+		t.Errorf("automatic %+v", auto.Artwork)
+	}
+	if err := r.Refresh(context.Background(), "steam", "620"); err != nil || len(art.resolved) == 0 || art.resolved[len(art.resolved)-1] != "620" {
+		t.Errorf("refresh: %v %v", err, art.resolved)
+	}
+}
+
+// TestRegistryPortraitClean: the cover without logo comes from the shared
+// source only (never from the provider's or IGDB's covers, which have the
+// logo), whatever the preference, and a local file or the user's choice wins.
+func TestRegistryPortraitClean(t *testing.T) {
+	steam := &testProvider{id: "steam", games: []Game{
+		{Provider: "steam", ID: "620", Name: "Portal 2", Artwork: Artwork{Portrait: "cdn://620"}},
+		{Provider: "steam", ID: "570", Name: "Dota 2", Artwork: Artwork{Portrait: "cdn://570"}},
+	}}
+	custom := &partialProvider{metaProvider{testProvider{id: "custom", games: []Game{
+		{Provider: "custom", ID: "dread", Name: "Metroid Dread", Artwork: Artwork{PortraitClean: "/covers/dread.png"}},
+		{Provider: "custom", ID: "smw", Name: "Super Mario World"},
+	}}}}
+	r, err := NewRegistry(steam, custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	r.Metadata = &fakeEnricher{known: map[string]Enrichment{"smw": {Artwork: Artwork{Portrait: "igdb://cover"}}}}
+	r.Artwork = &fakeArtwork{cached: map[string]Artwork{
+		"steam/620":    {Portrait: "sgdb://620", PortraitClean: "sgdb://620/clean"},
+		"steam/570":    {Portrait: "sgdb://570"},
+		"custom/dread": {PortraitClean: "sgdb://dread/clean"},
+		"custom/smw":   {},
+	}}
+	r.Overrides = fixedOverrides{"steam/570": {Artwork: Artwork{PortraitClean: "https://chosen/clean"}}}
+	for _, prefer := range []ArtworkPreference{PreferShared, PreferProvider} {
+		r.ArtworkPrefer = prefer
+		want := map[string]string{"620": "sgdb://620/clean", "570": "https://chosen/clean", "dread": "/covers/dread.png", "smw": ""}
+		games, err := r.Games(context.Background(), Filter{}, ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range games {
+			if g.Artwork.PortraitClean != want[g.ID] {
+				t.Errorf("%s: %s portrait_clean %q, want %q", prefer, g.ID, g.Artwork.PortraitClean, want[g.ID])
+			}
+		}
+	}
+	auto, _ := r.Game(context.Background(), "steam", "570", GameOptions{Automatic: true})
+	if auto.Artwork.PortraitClean != "" || auto.Artwork.Portrait == "" {
+		t.Errorf("automatic 570 %+v (no fallback from a cover with logo)", auto.Artwork)
+	}
+}

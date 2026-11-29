@@ -164,10 +164,13 @@ func (s State) Active() bool {
 // /v1/games/{provider}/{id}/artwork/{kind}.
 type Artwork struct {
 	Portrait string `json:"portrait,omitempty"` // 600x900 library capsule
-	Hero     string `json:"hero,omitempty"`     // wide library background
-	Logo     string `json:"logo,omitempty"`     // transparent logo
-	Header   string `json:"header,omitempty"`   // 460x215 store header
-	Icon     string `json:"icon,omitempty"`     // square icon
+	// PortraitClean is a 600x900 cover without the game's logo or title
+	// (SteamGridDB "no_logo" grids only: other sources bake the logo in).
+	PortraitClean string `json:"portrait_clean,omitempty"`
+	Hero          string `json:"hero,omitempty"`   // wide library background
+	Logo          string `json:"logo,omitempty"`   // transparent logo
+	Header        string `json:"header,omitempty"` // 460x215 store header
+	Icon          string `json:"icon,omitempty"`   // square icon
 }
 
 // Merge returns a with its empty fields taken from fallback.
@@ -179,16 +182,64 @@ func (a Artwork) Merge(fallback Artwork) Artwork {
 		return y
 	}
 	return Artwork{
-		Portrait: pick(a.Portrait, fallback.Portrait),
-		Hero:     pick(a.Hero, fallback.Hero),
-		Logo:     pick(a.Logo, fallback.Logo),
-		Header:   pick(a.Header, fallback.Header),
-		Icon:     pick(a.Icon, fallback.Icon),
+		Portrait:      pick(a.Portrait, fallback.Portrait),
+		PortraitClean: pick(a.PortraitClean, fallback.PortraitClean),
+		Hero:          pick(a.Hero, fallback.Hero),
+		Logo:          pick(a.Logo, fallback.Logo),
+		Header:        pick(a.Header, fallback.Header),
+		Icon:          pick(a.Icon, fallback.Icon),
 	}
 }
 
 // Empty reports whether no image is set.
 func (a Artwork) Empty() bool { return a == Artwork{} }
+
+// ArtworkKinds are the artwork fields, in display order.
+var ArtworkKinds = []string{"portrait", "portrait_clean", "hero", "logo", "header", "icon"}
+
+// Get returns the image of a kind ("portrait", "hero"...).
+func (a Artwork) Get(kind string) string {
+	if p := a.field(kind); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// Set changes the image of a kind; unknown kinds are ignored.
+func (a *Artwork) Set(kind, v string) {
+	if p := a.field(kind); p != nil {
+		*p = v
+	}
+}
+
+func (a *Artwork) field(kind string) *string {
+	switch kind {
+	case "portrait":
+		return &a.Portrait
+	case "portrait_clean":
+		return &a.PortraitClean
+	case "hero":
+		return &a.Hero
+	case "logo":
+		return &a.Logo
+	case "header":
+		return &a.Header
+	case "icon":
+		return &a.Icon
+	}
+	return nil
+}
+
+// ArtworkCandidate is an image a source offers for a game, to choose from.
+type ArtworkCandidate struct {
+	Kind   string `json:"kind"`            // an ArtworkKinds value
+	URL    string `json:"url"`             // the image
+	Thumb  string `json:"thumb,omitempty"` // a smaller copy for previews
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
+	Source string `json:"source"`          // "steamgriddb", "igdb", "provider"
+	Style  string `json:"style,omitempty"` // the source's own label (SteamGridDB style, IGDB image type)
+}
 
 // Progress describes a running download.
 type Progress struct {
@@ -237,6 +288,9 @@ type Game struct {
 	// IGDBID pins the IGDB game used for metadata (otherwise searched by
 	// name).
 	IGDBID uint64 `json:"igdb_id,omitempty"`
+	// SteamGridDBID pins the SteamGridDB game used for artwork (otherwise
+	// found by Steam app id, then by name).
+	SteamGridDBID int `json:"steamgriddb_id,omitempty"`
 	// Platform is the system the game runs on for emulators ("snes", "ps2").
 	Platform string `json:"platform,omitempty"`
 	// Categories say what kind of game it is, for grouping a library:

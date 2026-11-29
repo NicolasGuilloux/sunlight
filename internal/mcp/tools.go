@@ -72,7 +72,7 @@ var definitionSchema = map[string]any{
 var entrySchema = map[string]any{
 	"type": "object",
 	"description": "A game entry: name (required), command, shell, path, working_dir, env, platform, categories, " +
-		"tags, description, developers, publishers, release_date, steam_appid, igdb_id, artwork {portrait, hero, logo, header, icon} " +
+		"tags, description, developers, publishers, release_date, steam_appid, igdb_id, steamgriddb_id, artwork {portrait, portrait_clean, hero, logo, header, icon} " +
 		"(http(s) URLs or absolute file paths). See provider_format.",
 }
 

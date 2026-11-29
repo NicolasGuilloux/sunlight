@@ -130,7 +130,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--listen` | `:47900` | HTTPS address (clear of Sunshine's 47984-48010). |
-| `--data-dir` | user config dir + `/sunlight` (`/data` in Docker) | Certificate, `state.json` (server id, paired clients, hashed tokens), `activity.json` (play history), `marks.json` (favorites and hidden games), `admin.json`, `web.json` (hashed web UI password), `mcp.json` (hashed MCP tokens), `settings.json` (service keys set in the web UI, mode 0600), `providers/` (custom provider definitions), `cache/`. |
+| `--data-dir` | user config dir + `/sunlight` (`/data` in Docker) | Certificate, `state.json` (server id, paired clients, hashed tokens), `activity.json` (play history), `marks.json` (favorites and hidden games), `overrides.json` (SteamGridDB and IGDB games and artwork chosen per game in the web UI), `admin.json`, `web.json` (hashed web UI password), `mcp.json` (hashed MCP tokens), `settings.json` (service keys set in the web UI, mode 0600), `providers/` (custom provider definitions), `cache/`. |
 | `--name` | host name | Name shown in Moonshine and mDNS. |
 | `--steam` | `true` | Steam provider: Steam games and the Big Picture shortcut. `false` runs without it (custom providers and the desktop shortcut only). Without `--steam-root`, a PC where no Steam installation is found also runs without it, with a warning. |
 | `--steam-root` | auto | Steam root (the folder containing `steamapps`). |
@@ -155,7 +155,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--sunshine-app` | `Sunlight` | Name of the generic Sunshine app, returned by the launch endpoint. |
 | `--steamgriddb-api-key` / `--steamgriddb-api-key-file` | | [SteamGridDB API key](https://www.steamgriddb.com/profile/preferences/api). Enables SteamGridDB artwork for every provider. Can also be set in the web UI (**Settings › Artwork and metadata**); a flag or environment value wins and cannot be changed there. |
 | `--igdb-client-id`, `--igdb-client-secret` / `--igdb-client-secret-file` | | Twitch application credentials for IGDB metadata. Can also be set in the web UI. |
-| `--artwork-prefer` | `steamgriddb` | When both exist, which artwork wins: `steamgriddb` or `provider` (Steam CDN). The other one fills the gaps. |
+| `--artwork-prefer` | `steamgriddb` | When both exist, which artwork wins: `steamgriddb` or `provider` (Steam CDN). The other one fills the gaps. (`portrait_clean` only comes from SteamGridDB or a local file.) |
 | `--language` | `en` | Default language of game descriptions, and the language of categories and tags. Clients pick another description language with `?lang=` or `Accept-Language`. |
 | `--web` | `true` | Serve the web UI on the same address. |
 | `--web-password` / `--web-password-file` | generated | Web UI password (at least 8 characters). Without it, a random one is generated on the first start and logged once; it is then kept hashed in `web.json`. |
@@ -177,7 +177,7 @@ Moonshine streams with Sunshine, and Sunshine starts a stream by running an app'
 - `sunlight stop [<provider> <id>]` stops the game. Use it as the app's *undo* command: on Windows, Sunshine may kill the runner without letting it clean up. Nothing running is not an error.
 - Sunshine exports `SUNSHINE_CLIENT_WIDTH`, `SUNSHINE_CLIENT_HEIGHT`, `SUNSHINE_CLIENT_FPS`, `SUNSHINE_CLIENT_HDR`, `SUNSHINE_APP_NAME` and others to the command. `sunlight launch` forwards all `SUNSHINE_*` variables to the provider, which can use them in the command line (see `--steam-launch-args`). Process-based games (emulators) also inherit them in their environment.
 
-Add the apps in Sunshine's web UI or in `apps.json` (example: [`deploy/sunshine/apps.json.example`](deploy/sunshine/apps.json.example); keep your existing entries):
+When the `Sunlight` app is missing from Sunshine (or runs another command), launches cannot work: the web UI says so on every page, and its **Add** button writes the entry to Sunshine's `apps.json` (with a backup; restart Sunshine afterwards). The launch endpoint also returns `"sunshine_app_status"` then. To do it by hand, add the apps in Sunshine's web UI or in `apps.json` (example: [`deploy/sunshine/apps.json.example`](deploy/sunshine/apps.json.example); keep your existing entries):
 
 ```json
 {
@@ -234,9 +234,11 @@ The store data arrives in the background: at startup, and when games appear, Sun
 
 ## Manual games and custom providers
 
-Besides the built-in Steam provider, providers can be **declared** in JSON files, `<data-dir>/providers/<id>.json`. The web UI (**Providers**, **+ Add game**), the API and the MCP tools write them; editing the files by hand works too (restart, or save from the UI, to reload them). A file that cannot be used is kept and reported with its error.
+Besides the built-in Steam provider, providers can be **declared** in JSON files, `<data-dir>/providers/<id>.json`. The web UI (**Providers**: a settings form for each provider, with a JSON tab for the rest; **+ Add game** in the library), the API and the MCP tools write them; editing the files by hand works too (restart, or save from the UI, to reload them). A file that cannot be used is kept and reported with its error.
 
-**Manual games** live in the `custom` provider ("Custom games"): a name and the command that starts the game. From a game page, **Edit** changes it and **Remove** deletes it.
+**Manual games** live in the `custom` provider ("Custom games"): a name and the command that starts the game. **Providers › Custom games** (or **Providers › Add a game by hand**) lists them with Add, Edit and Remove; from a game page, **Edit** changes it and **Remove** deletes it.
+
+**Settings forms.** Each definition comes with a `form` that the web UI renders: sections of typed fields (`text`, `textarea`, `path`, `command`, `bool`, `list`, `select`, `env`) bound to the keys of the definition, a `scan` section that edits the folders one by one and a `games` section for the entries added by hand. A type adapts the form of its definitions through its `Form` hook (Lichii explains which settings it finds by itself), so a new type gets a settings page without web UI code. Empty fields show the type defaults in grey, taken from `effective`.
 
 ```json
 {
@@ -263,8 +265,8 @@ Besides the built-in Steam provider, providers can be **declared** in JSON files
 ```
 
 - **Command placeholders:** `{exe}` (the `executable`), `{path}` (the game file), `{file}`, `{stem}`, `{dir}`, `{name}`, `{id}`, `{platform}`, and the stream values `{width}`, `{height}`, `{fps}`, `{hdr}` (0/1), `{resolution}`, `{app_name}`. Without a shell, the command is split into arguments (quotes respected) and never goes through a shell; an argument whose placeholder is unknown is dropped with the `-flag` before it. With `"shell": true` it runs with `sh -c` (`cmd /C` on Windows), values shell-quoted.
-- **Fields:** `id`, `name`, `type`, `description`, `disabled`, `executable`, `command`, `shell`, `working_dir`, `env`, `platform`, `categories`, `tags`, `scan`, `games`, `hidden`, `steam_shortcut_art`. A scan root has `path` (absolute), `label` (added as a category), `platform`, `categories`, `tags`, `extensions`, `recursive` (default true), `exclude` (regular expression), `skip_updates` (Switch updates and DLC), `clean_names` (drop `(USA)`, `[v0]`...). An entry in `games` has `id`, `name`, `path`, `command`, `shell`, `working_dir`, `env`, `platform`, `categories`, `tags`, `description`, `developers`, `publishers`, `release_date`, `steam_appid`, `igdb_id`, `artwork`; **an entry with the id of a scanned game overrides it** (that is what **Edit** on a scanned game writes), and **Hide** adds the id to `hidden`.
-- **Artwork:** URLs, or absolute paths of local images, served by the API at `/v1/games/{provider}/{id}/artwork/{kind}` (image files only). With `steam_shortcut_art` (default for typed providers), the artwork that Steam ROM Manager gave to a Steam shortcut pointing at the same file is used. SteamGridDB fills the rest by name (or `steam_appid`). Local artwork always wins over SteamGridDB.
+- **Fields:** `id`, `name`, `type`, `description`, `disabled`, `executable`, `command`, `shell`, `working_dir`, `env`, `platform`, `categories`, `tags`, `scan`, `games`, `hidden`, `steam_shortcut_art`. A scan root has `path` (absolute), `label` (added as a category), `platform`, `categories`, `tags`, `extensions`, `recursive` (default true), `exclude` (regular expression), `skip_updates` (Switch updates and DLC), `clean_names` (drop `(USA)`, `[v0]`...). An entry in `games` has `id`, `name`, `path`, `command`, `shell`, `working_dir`, `env`, `platform`, `categories`, `tags`, `description`, `developers`, `publishers`, `release_date`, `steam_appid`, `igdb_id`, `steamgriddb_id`, `artwork`; **an entry with the id of a scanned game overrides it** (that is what **Edit** on a scanned game writes), and **Hide** adds the id to `hidden`.
+- **Artwork:** `portrait`, `portrait_clean` (the cover without the logo), `hero`, `logo`, `header`, `icon`: URLs, or absolute paths of local images, served by the API at `/v1/games/{provider}/{id}/artwork/{kind}` (image files only). With `steam_shortcut_art` (default for typed providers), the artwork that Steam ROM Manager gave to a Steam shortcut pointing at the same file is used (never as `portrait_clean`: those grids have the logo). SteamGridDB fills the rest by name (or `steam_appid`, or the exact `steamgriddb_id`). Local artwork always wins over SteamGridDB.
 - **Launch and stop:** the game is the command's process. It runs in its own process group, so **Stop** (or the end of the stream) stops the emulator and its children.
 - **Preview** (`POST /v1/manage/providers/preview`, the **Preview** button, the `preview_provider` tool) runs a definition without saving it: the games found, warnings (missing executable, unreadable folder) and the commands of the first games.
 
@@ -273,6 +275,8 @@ Besides the built-in Steam provider, providers can be **declared** in JSON files
 Set the keys in **Settings › Artwork and metadata** (or with flags). They are checked against the service before they are saved, apply at once (no restart), and stay on the PC.
 
 - **SteamGridDB** gives covers, backgrounds, logos and icons to every game, by Steam app id or by name. Key: log in on steamgriddb.com, Preferences › API.
+- **Covers without logo.** `artwork.portrait_clean` is a 600×900 cover with no title on it, for screens that draw the game's name or logo themselves. It comes only from SteamGridDB (grids of the `no_logo` style): Steam CDN, IGDB and Steam ROM Manager covers have the logo, so they never fill it. It stays empty when SteamGridDB has none; clients then fall back to the background (`hero`). A custom game can set it as a local file or URL, and the **Artwork** page lets you pick any cover or URL for it.
+- **Choosing per game.** The **Artwork** button of a game page (any provider, Steam included) shows what SteamGridDB, IGDB and the provider offer for each kind (cover, cover without logo, background, logo, banner, icon), grouped by source, with a filter to show one source only (remembered for the browser session). Pick an image or keep the automatic one, or paste an https URL. When a source found the wrong game, search it there (or type its id) to take the images and details of the right one. **Refresh from sources** asks them again, ignoring the cache. Choices live in `overrides.json` and apply to every client.
 - **IGDB** gives the details of games of any platform. Credentials: in the [Twitch developer console](https://dev.twitch.tv/console/apps/create), register an application (any name, OAuth redirect `http://localhost`, category Application Integration, client type Confidential), copy the Client ID and generate a secret.
 - **Steam store**, without a key, for games whose name is exactly a Steam game's (or whose entry has `steam_appid`): description in the client's language, developers, publishers, release date, Metacritic, screenshots, trailers.
 
@@ -367,7 +371,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `POST /v1/games/{provider}/{id}/pause`, `.../resume` | token | `202` with the download. Providers with the `pause` capability only (none today: Steam has no documented command for it), `501 not_supported` otherwise. |
 | `POST /v1/games/{provider}/{id}/update` | token | `202` with the download, for a game in `update_required`. Providers with the `update` capability only (none today), `501 not_supported` otherwise. |
 | `POST /v1/games/{provider}/{id}/uninstall` | token | `202`. `409 not_installed` / `busy`. |
-| `POST /v1/games/{provider}/{id}/launch` | token | `202` `{"pending": {...}, "sunshine_app": "Sunlight", "running": [...]}`: queues the game for `sunlight launch`; then start a stream of that Sunshine app. Optional body `{"timeout_seconds": 30}`: how long the request waits for the stream (10 s to 10 min, default 2 min). `running` lists the sessions of other games: Sunshine resumes a running app rather than starting a new one, so quit it first. `409 not_installed` / `busy`. |
+| `POST /v1/games/{provider}/{id}/launch` | token | `202` `{"pending": {...}, "sunshine_app": "Sunlight", "running": [...]}`: queues the game for `sunlight launch`; then start a stream of that Sunshine app. Optional body `{"timeout_seconds": 30}`: how long the request waits for the stream (10 s to 10 min, default 2 min). `running` lists the sessions of other games: Sunshine resumes a running app rather than starting a new one, so quit it first. `sunshine_app_status` (`missing` or `wrong_command`) is added when Sunshine has no working `Sunlight` app: the game is queued but cannot start. `409 not_installed` / `busy`. |
 | `DELETE /v1/games/{provider}/{id}/launch` | token | Drops the queued launch of this game (the user gave up), so a later stream of the `Sunlight` app does not start it: `200 {"pending": {...}}`, event `game.launch_cancelled`. `409 not_pending` when no launch of this game is queued. |
 | `POST /v1/games/{provider}/{id}/stop` | token | `200` `{"stopped": n}`. `409 not_running`. |
 | `POST\|DELETE /v1/games/{provider}/{id}/favorite` | token | Marks or unmarks a favorite, for every client of this PC: `200 {"provider", "id", "name", "favorite", "hidden"}`, event `marks.updated`. |
@@ -376,7 +380,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/sessions` | token | `{"sessions": [...], "pending": {...}}`: games started by `sunlight launch` and the queued launch. |
 | `GET /v1/downloads` | token | `{"downloads": [...]}`: requested, queued, downloading, paused, uninstalling. A download the store client makes for another game (a Steam runtime installed before the game) has `"dependency": true` and `"dependency_of": "<game id>"` when known: show it under that game, or hide it. |
 | `GET /v1/events` | token | Server-Sent Events, see below. |
-| `GET /v1/games/{provider}/{id}/artwork/{kind}` | token | Local artwork of a custom game (`portrait`, `hero`, `logo`, `header`, `icon`); games carry this URL instead of the file path. |
+| `GET /v1/games/{provider}/{id}/artwork/{kind}` | token | Local artwork of a custom game (`portrait`, `portrait_clean`, `hero`, `logo`, `header`, `icon`); games carry this URL instead of the file path. |
 | `GET /v1/libraries` | token | Install locations and disk space, lighter than `/v1/system`: `{"libraries": [...], "disks": [...], "total_bytes", "free_bytes", "used_bytes"}`. A library has `provider`, `path`, `label`, `total_bytes` and `free_bytes` (of its disk), `used_bytes` (its installed games), `disk_id`, `games`, `error`. `disks` lists each disk once, `{"id", "total_bytes", "free_bytes", "used_bytes", "libraries": [paths]}`, and the totals add the disks up. |
 | `GET /v1/prompts` | token | `{"prompts": [...]}`: the open [prompts](#prompts), oldest first. |
 | `GET /v1/prompts/{id}` | token | One prompt, open or closed within the last hour. `404 prompt_not_found`. |
@@ -424,11 +428,17 @@ Every `token` endpoint also accepts a web UI session (cookie). The web UI uses t
 | `GET /v1/manage/clients`, `DELETE /v1/manage/clients/{id}` | Lists and revokes paired devices. |
 | `GET /v1/manage/logs` | `{"lines": [...]}`: the last log lines kept in memory. |
 | `GET /v1/manage/settings` | The running configuration, secrets redacted. |
-| `GET /v1/manage/providers` | `{"definitions": [{"definition", "effective", "saved", "games", "warnings", "error"}], "types": [...]}`. `effective` has the type defaults applied. |
+| `GET /v1/manage/sunshine/app` | Whether Sunshine has the generic app (`--sunshine-app`) whose command is `sunlight launch`: `{"status": "ok" \| "missing" \| "wrong_command" \| "unknown", "name", "file" (apps.json), "command", "other_name" (an app with another name that runs it), "expected" (the entry to add), "writable", "error"}`. Without it no game can start: the web UI shows a banner on every page. |
+| `POST /v1/manage/sunshine/app` | Adds that app to Sunshine's apps.json (or fixes the command of the app with that name), keeping the other apps and a backup `apps.json.bak-sunlight-<time>`. Answers `{"check", "backup", "restart_needed": true}`: Sunshine loads it when it restarts, or when an app is saved from its web UI. |
+| `GET /v1/manage/providers` | `{"definitions": [{"definition", "effective", "saved", "games", "warnings", "error", "form", "entry_ids"}], "types": [{"name", "label", "description"}], "forms": {"": form, "<type>": form}}`. `effective` has the type defaults applied; `form` describes the settings form of a definition and `forms` the one of a new definition per type (see [Settings forms](#manual-games-and-custom-providers)); `entry_ids` are the ids of `definition.games`, in order. |
 | `GET\|PUT\|DELETE /v1/manage/providers/{id}` | Read, save (the body is the definition; `400` with the reason when invalid, `409` for a built-in id) or delete a definition. |
 | `POST /v1/manage/providers/preview` | Run a definition without saving it: `{"games", "warnings", "commands", "effective"}`. |
 | `POST /v1/manage/providers/{id}/games` | Add a game entry (`id` from the name when missing). |
 | `GET\|PUT\|DELETE /v1/manage/providers/{id}/games/{game}` | Read or save a game entry (an override for a scanned game); delete removes the entry, and hides a scanned game. |
+| `GET /v1/manage/games/{provider}/{id}/media` | What the sources offer for a game: `{"game", "automatic" (artwork without the user's choice), "override", "defaults" (ids from the provider), "steamgriddb" and "igdb" ({"enabled", "game", "error"}), "candidates": [{"kind", "url", "thumb", "width", "height", "source", "style"}], "kinds"}`. `kind` is one of `kinds` (`portrait`, `portrait_clean`, `hero`, `logo`, `header`, `icon`); `portrait_clean` candidates are SteamGridDB's `no_logo` grids (and a local one of a custom game). `?steamgriddb_id=` and `?igdb_id=` preview another game (0: automatic). |
+| `PUT /v1/manage/games/{provider}/{id}/media` | Save the choice: `{"steamgriddb_id", "igdb_id", "artwork": {"portrait", "portrait_clean", "hero", "logo", "header", "icon"}}` (missing fields go back to automatic; images are https URLs or images the provider gives for the game, of any kind: a regular cover can be chosen as `portrait_clean`). Answers `{"game", "override"}` and sends `artwork.updated`. |
+| `POST /v1/manage/games/{provider}/{id}/media/refresh` | Look the artwork and metadata of the game up again. |
+| `GET /v1/manage/media/search?source=steamgriddb\|igdb&q=` | `{"results": [{"id", "name", "year", ...}]}`. |
 | `GET\|PUT /v1/manage/services` | Which service keys are set (`{"steamgriddb_api_key": {"set", "source", "hint"}, "igdb_client_id": ..., "igdb_client_secret": ...}`, secrets shown as their last 4 characters); `PUT` with any of those fields (a string, `""` removes) checks and saves them. `400` with the service's answer when rejected, `409` for a value set by flag. |
 | `GET\|POST /v1/manage/mcp-tokens`, `DELETE /v1/manage/mcp-tokens/{id}` | List, create (`{"name"}`: returns the secret once and the certificate fingerprint) and revoke MCP tokens. |
 
@@ -445,6 +455,7 @@ A game:
   "categories": ["Action", "Indie", "RPG"], "tags": ["Single-player", "Full controller support", "Favorites"],
   "artwork": {
     "portrait": "https://cdn.cloudflare.steamstatic.com/steam/apps/1145360/library_600x900.jpg",
+    "portrait_clean": "https://cdn2.steamgriddb.com/grid/....png",
     "hero": ".../library_hero.jpg", "logo": ".../logo.png", "header": ".../header.jpg", "icon": "..."
   },
   "progress": {"bytes_downloaded": 5617283945, "bytes_total": 11234567890, "percent": 50,
@@ -550,7 +561,7 @@ A provider can ask the user a question in the middle of an operation, today the 
 Open `https://<pc>:47900/` from the LAN (the same network filter as the API applies). The browser warns about the self-signed certificate; compare the fingerprint shown in the logs, or in **System**, before accepting it.
 
 - **Password.** A single admin password. Set it with `--web-password` (or `SUNLIGHT_WEB_PASSWORD_FILE` in Docker); otherwise one is generated on the first start and printed once in the logs. Change it from **Settings**, or on the PC with `sunlight web reset-password` (prints a new random one) or `echo 'new password' | sunlight web set-password`. Both end every web session.
-- **Pages.** Library (search, provider and install filters, category and tag chips, covers with state and progress, **+ Add game**), game page (artwork, description, screenshots, trailer or videos, rating, source link, categories, tags, and the Launch / Stop / Install / Uninstall / Edit / Remove or Hide actions the provider supports), Providers (custom definitions with their games and warnings, JSON editor with preview), Activity (sessions, queued launch, downloads), Devices (approve a pairing with the PIN shown on the device, reject, revoke), System, Logs, Settings (configuration, password, SteamGridDB and IGDB keys, MCP tokens). Live updates come from the event stream.
+- **Pages.** Library (search, provider and install filters, category and tag chips, covers with state and progress, **+ Add game**), game page (artwork, description, screenshots, trailer or videos, rating, source link, categories, tags, the Launch / Stop / Install / Uninstall / Edit / Remove or Hide actions the provider supports, and **Artwork** to choose the images and the SteamGridDB and IGDB games), Artwork and sources (images offered per kind, grouped by source with a source filter, game search per source), Providers (quick actions to add a game by hand, an emulator or a known program; for each definition a settings form with its folders, its games added by hand and a live preview, plus a JSON tab), Activity (sessions, queued launch, downloads), Devices (approve a pairing with the PIN shown on the device, reject, revoke), System, Logs, Settings (configuration, password, SteamGridDB and IGDB keys, MCP tokens). Live updates come from the event stream.
 - **Launch** queues the game and waits for a Sunshine stream of the `Sunlight` app, as Moonshine's launch does: start the stream from a Moonlight / Moonshine client.
 
 Security: the password is stored as PBKDF2-SHA256 (600,000 iterations). A login sets a random session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`) that expires after 7 days without use; requests that change something must also send the session's CSRF token in `X-Sunlight-CSRF`. Five wrong passwords within 10 minutes lock the login for 10 minutes. Pages are served with a strict Content Security Policy (no inline script, no third-party script) and `frame-ancestors 'none'`. The UI is plain HTML, CSS and JavaScript embedded in the binary, with no build step.
@@ -611,6 +622,7 @@ internal/mcp          MCP server (JSON-RPC, Streamable HTTP) and its tools
 internal/session      launch/stop: session manager, control socket, runner, process finders
 internal/activity     play history of the sessions (activity.json)
 internal/marks        favorite and hidden marks (marks.json)
+internal/overrides    SteamGridDB/IGDB games and artwork chosen per game (overrides.json)
 internal/artwork      SteamGridDB client and cached resolver
 internal/metadata     metadata for non-Steam games: Steam store and IGDB sources, strict name matching, cached resolver
 internal/settings     service keys editable from the web UI (settings.json)

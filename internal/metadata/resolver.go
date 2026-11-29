@@ -172,6 +172,20 @@ func (r *Resolver) Cached(g provider.Game, lang string) (provider.Enrichment, bo
 // Resolve implements provider.MetadataEnricher. A failing source is logged
 // and skipped; the error is returned only when every lookup failed.
 func (r *Resolver) Resolve(ctx context.Context, g provider.Game, lang string) (provider.Enrichment, error) {
+	return r.resolve(ctx, g, lang, false)
+}
+
+// Refresh implements provider.Refresher: every source looks the game up
+// again, whatever the cache holds.
+func (r *Resolver) Refresh(ctx context.Context, g provider.Game, lang string) error {
+	e, err := r.resolve(ctx, g, lang, true)
+	if err == nil && r.Events != nil && !e.Empty() {
+		r.Events.Publish(events.MetadataUpdated, events.GameRef{Provider: g.Provider, ID: g.ID, Name: g.Name})
+	}
+	return err
+}
+
+func (r *Resolver) resolve(ctx context.Context, g provider.Game, lang string, force bool) (provider.Enrichment, error) {
 	r.init()
 	var parts []provider.Enrichment
 	var firstErr error
@@ -186,7 +200,7 @@ func (r *Resolver) Resolve(ctx context.Context, g provider.Game, lang string) (p
 		}
 		key := cacheKey(s, k)
 		e, found, fresh := r.lookupCached(key)
-		if !found || !fresh {
+		if !found || !fresh || force {
 			tried++
 			res, err := s.Lookup(ctx, g, lang)
 			switch {

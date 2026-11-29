@@ -80,6 +80,23 @@ type MarkView interface {
 	Marks(provider, id string) (favorite, hidden *bool)
 }
 
+// Override is what the user chose for a game through Sunlight: the
+// SteamGridDB and IGDB games to take artwork and metadata from, and images
+// that replace the automatic ones. Zero fields keep the automatic value.
+type Override struct {
+	SteamGridDBID int     `json:"steamgriddb_id,omitempty"`
+	IGDBID        uint64  `json:"igdb_id,omitempty"`
+	Artwork       Artwork `json:"artwork,omitzero"`
+}
+
+// Empty reports whether nothing is overridden.
+func (o Override) Empty() bool { return o == Override{} }
+
+// OverrideView gives the user's choices for a game.
+type OverrideView interface {
+	Override(provider, id string) Override
+}
+
 // ActivityView gives the play history Sunlight recorded for a game.
 type ActivityView interface {
 	Activity(provider, id string) (Activity, bool)
@@ -110,6 +127,7 @@ type Registry struct {
 	Sessions        SessionView  // optional
 	History         ActivityView // optional
 	Marks           MarkView     // optional
+	Overrides       OverrideView // optional
 	DefaultLanguage string       // for Details, default "en"
 	DetailsTimeout  time.Duration
 	Log             *slog.Logger
@@ -312,6 +330,7 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 		plain := isPlain(p)
 		for i := range gs {
 			setKind(&gs[i])
+			r.applyOverrideIDs(&gs[i])
 			if plain {
 				plainKeys[[2]string{gs[i].Provider, gs[i].ID}] = true
 			}
@@ -342,6 +361,7 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 			continue
 		}
 		if plainKeys[[2]string{g.Provider, g.ID}] {
+			r.applyOverrideArtwork(&g) // only what the user chose
 			kept = append(kept, g)
 			continue
 		}
@@ -351,6 +371,7 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 		if a, ok := fallback[[2]string{g.Provider, g.ID}]; ok {
 			g.Artwork = g.Artwork.Merge(a)
 		}
+		r.applyOverrideArtwork(&g)
 		kept = append(kept, g)
 	}
 	out = kept
@@ -377,6 +398,9 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 type GameOptions struct {
 	Details  bool   // fetch the metadata (MetadataSource)
 	Language string // ISO 639-1, default DefaultLanguage
+	// Automatic leaves out the images the user chose (Override.Artwork),
+	// to show what the sources give.
+	Automatic bool
 }
 
 // Game returns one game with resolved artwork and, when asked, its details.
@@ -392,6 +416,7 @@ func (r *Registry) Game(ctx context.Context, providerID, id string, opts GameOpt
 		return Game{}, err
 	}
 	setKind(&g)
+	r.applyOverrideIDs(&g)
 	r.decorate(&g)
 	lang := opts.Language
 	if lang == "" {
@@ -427,6 +452,9 @@ func (r *Registry) Game(ctx context.Context, providerID, id string, opts GameOpt
 	}
 	if extra != nil {
 		g.Artwork = g.Artwork.Merge(extra.Artwork)
+	}
+	if !opts.Automatic {
+		r.applyOverrideArtwork(&g)
 	}
 	if !opts.Details {
 		return g, nil
@@ -538,16 +566,11 @@ func (r *Registry) mergeArtwork(own, shared Artwork) Artwork {
 	} else {
 		out = shared.Merge(own)
 	}
-	keep := func(dst *string, v string) {
-		if IsLocalArtwork(v) {
-			*dst = v
+	for _, k := range ArtworkKinds {
+		if v := own.Get(k); IsLocalArtwork(v) {
+			out.Set(k, v)
 		}
 	}
-	keep(&out.Portrait, own.Portrait)
-	keep(&out.Hero, own.Hero)
-	keep(&out.Logo, own.Logo)
-	keep(&out.Header, own.Header)
-	keep(&out.Icon, own.Icon)
 	return out
 }
 
@@ -560,6 +583,73 @@ func IsLocalArtwork(v string) bool {
 	}
 	return strings.HasPrefix(v, "/") || strings.HasPrefix(v, `\\`) ||
 		(len(v) > 2 && v[1] == ':' && (v[2] == '\\' || v[2] == '/') && ('a' <= v[0]|32 && v[0]|32 <= 'z'))
+}
+
+// applyOverrideIDs pins the SteamGridDB and IGDB games the user chose.
+// It runs before artwork and metadata lookups, whose cache keys use them.
+func (r *Registry) applyOverrideIDs(g *Game) {
+	if r.Overrides == nil {
+		return
+	}
+	o := r.Overrides.Override(g.Provider, g.ID)
+	if o.SteamGridDBID != 0 {
+		g.SteamGridDBID = o.SteamGridDBID
+	}
+	if o.IGDBID != 0 {
+		g.IGDBID = o.IGDBID
+	}
+}
+
+// applyOverrideArtwork puts the images the user chose over every other.
+func (r *Registry) applyOverrideArtwork(g *Game) {
+	if r.Overrides == nil {
+		return
+	}
+	g.Artwork = r.Overrides.Override(g.Provider, g.ID).Artwork.Merge(g.Artwork)
+}
+
+// GameIDs returns a game as its provider gives it, with the SteamGridDB and
+// IGDB games the user chose: what the artwork and metadata lookups use.
+func (r *Registry) GameIDs(ctx context.Context, providerID, id string) (Game, error) {
+	p, ok := r.Get(providerID)
+	if !ok {
+		return Game{}, fmt.Errorf("%w: %q", ErrUnknownProvider, providerID)
+	}
+	g, err := p.Game(ctx, id)
+	if err != nil {
+		return Game{}, err
+	}
+	r.applyOverrideIDs(&g)
+	return g, nil
+}
+
+// Refresher is implemented by artwork and metadata sources that can look a
+// game up again, ignoring their cache.
+type Refresher interface {
+	Refresh(ctx context.Context, g Game, lang string) error
+}
+
+// Refresh looks the artwork and metadata of a game up again.
+func (r *Registry) Refresh(ctx context.Context, providerID, id string) error {
+	g, err := r.GameIDs(ctx, providerID, id)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	if a := r.artwork(); a != nil {
+		if _, err := a.Resolve(ctx, g); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	p, _ := r.Get(providerID)
+	if r.enrichable(p) {
+		if rf, ok := r.metadata().(Refresher); ok {
+			if err := rf.Refresh(ctx, g, r.DefaultLanguage); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // setKind fills a missing kind: providers only set it for shortcuts.

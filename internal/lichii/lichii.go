@@ -41,8 +41,23 @@ func Type() custom.Type {
 		Description: "Lichii, Nintendo Switch and Switch 2 emulator (AppImage). Defaults: executable from ~/Applications, " +
 			"game folders from Lichii's qt-config.ini, Switch extensions, updates and DLC skipped, cleaned names, " +
 			"Steam ROM Manager artwork, command `" + DefaultCommand + "`, play time from Lichii.",
+		Label:   "Lichii (Switch emulator)",
 		Prepare: Prepare,
 		Detect:  Detect,
+		Form:    form,
+	}
+}
+
+// form explains which settings Lichii fills by itself.
+func form(f *custom.Form) {
+	if s := f.Section("launch"); s != nil {
+		s.Help = "Empty settings use Lichii's: the AppImage found in ~/Applications and the command `" + DefaultCommand + "`."
+	}
+	if s := f.Section("scan"); s != nil {
+		s.Help = "Without folders here, Sunlight uses the game folders configured in Lichii. Updates and DLC are skipped and names cleaned."
+		if fld := s.Field("extensions"); fld != nil {
+			fld.Placeholder = strings.Join(Extensions, ", ")
+		}
 	}
 }
 

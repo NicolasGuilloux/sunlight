@@ -111,6 +111,10 @@ type Entry struct {
 	// IGDBID pins the IGDB game used for the metadata (igdb.com/games/...
 	// pages show it; otherwise the game is searched by name).
 	IGDBID uint64 `json:"igdb_id,omitempty"`
+	// SteamGridDBID pins the SteamGridDB game used for the artwork
+	// (steamgriddb.com/game/... pages show it; otherwise found by
+	// steam_appid, then by name). A choice made on the Artwork page wins.
+	SteamGridDBID int `json:"steamgriddb_id,omitempty"`
 	// Artwork values are URLs or absolute paths of local images.
 	Artwork provider.Artwork `json:"artwork,omitzero"`
 }
@@ -196,6 +200,9 @@ func (d *Definition) Validate(reserved func(string) bool) error {
 		if e.Path != "" && !filepath.IsAbs(e.Path) {
 			errs = append(errs, fmt.Errorf("%s: path %q must be absolute", where, e.Path))
 		}
+		if e.SteamGridDBID < 0 {
+			errs = append(errs, fmt.Errorf("%s: steamgriddb_id must be positive", where))
+		}
 		if err := checkArtwork(e.Artwork); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", where, err))
 		}
@@ -204,7 +211,8 @@ func (d *Definition) Validate(reserved func(string) bool) error {
 }
 
 func checkArtwork(a provider.Artwork) error {
-	for _, v := range []string{a.Portrait, a.Hero, a.Logo, a.Header, a.Icon} {
+	for _, k := range provider.ArtworkKinds {
+		v := a.Get(k)
 		if v == "" || strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://") {
 			continue
 		}

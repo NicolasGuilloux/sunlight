@@ -17,8 +17,13 @@ import (
 
 // Type is a known program a definition can target ("type": "lichii").
 type Type struct {
-	Name        string `json:"name"`
+	Name string `json:"name"`
+	// Label is the program name shown in menus ("Lichii"); default Name.
+	Label       string `json:"label,omitempty"`
 	Description string `json:"description"`
+	// Form adapts the settings form of the definitions of this type (help
+	// texts, sections that do not apply). Optional.
+	Form func(f *Form) `json:"-"`
 	// Prepare fills the empty fields of def with the program's defaults
 	// and returns the hooks of the provider.
 	Prepare func(def *Definition, env Env) Hooks `json:"-"`
@@ -41,6 +46,11 @@ type View struct {
 	// Error is set when a saved file cannot be used; the provider is then
 	// not registered.
 	Error string `json:"error,omitempty"`
+	// Form is how the web UI edits the definition.
+	Form Form `json:"form"`
+	// EntryIDs are the ids of Definition.Games, in order (an entry without
+	// an id gets one from its name).
+	EntryIDs []string `json:"entry_ids,omitempty"`
 }
 
 type state struct {
@@ -187,7 +197,10 @@ func (m *Manager) TypeList() []Type {
 }
 
 func (m *Manager) view(st *state) View {
-	v := View{Definition: st.def, Saved: st.saved, Error: st.err}
+	v := View{Definition: st.def, Saved: st.saved, Error: st.err, Form: m.Form(st.def)}
+	for _, e := range st.def.Games {
+		v.EntryIDs = append(v.EntryIDs, entryID(e))
+	}
 	if eff, _, err := m.effective(st.def); err == nil {
 		v.Effective = eff
 	} else {

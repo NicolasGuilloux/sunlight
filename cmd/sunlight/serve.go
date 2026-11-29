@@ -30,6 +30,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/mcp"
 	"github.com/NicolasGuilloux/sunlight/internal/mdns"
 	"github.com/NicolasGuilloux/sunlight/internal/metadata"
+	"github.com/NicolasGuilloux/sunlight/internal/overrides"
 	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/service"
@@ -367,6 +368,11 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	// library of an install...), answered from any client.
 	prompts := prompt.NewManager(broker, cfg.Language, log)
 	registry.SetPrompter(prompts)
+	gameOverrides, err := overrides.Open(filepath.Join(cfg.DataDir, "overrides.json"))
+	if err != nil {
+		return fmt.Errorf("overrides: %w", err)
+	}
+	registry.Overrides = gameOverrides
 	sessions.OnEnd = history.OnEnd(broker, log)
 	ctlLn, err := session.Listen(cfg.ControlSocket)
 	if err != nil {
@@ -431,6 +437,9 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		History:     history,
 		Marks:       gameMarks,
 		Prompts:     prompts,
+		Overrides:   gameOverrides,
+		SteamGridDB: sgdb,
+		IGDB:        igdb,
 		SunshineApp: cfg.SunshineApp,
 		Auth:        authm,
 		TLS:         tlsSrc,
@@ -446,6 +455,17 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	if sunDevices != nil {
 		srv.Sunshine = sunDevices
 	}
+	// The generic app Moonshine streams to start any game: the web UI warns
+	// when Sunshine lacks it, and can add it to apps.json.
+	sunApp := &sunshine.Launcher{Name: cfg.SunshineApp, Exe: launchExe(cfg.ExportBinary)}
+	if sunFound {
+		sunApp.File = sunPaths.Apps
+		if c := sunApp.Check(); c.Status != sunshine.AppOK {
+			log.Warn("Sunshine has no app running `sunlight launch`: games cannot start until it is added (web UI banner)",
+				"app", cfg.SunshineApp, "status", c.Status, "file", c.File, "err", c.Error)
+		}
+	}
+	srv.Launcher = sunApp
 	if ring != nil {
 		srv.Logs = ring.Lines
 	}
@@ -609,6 +629,20 @@ func writeAdminFile(path, url, token string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// launchExe is the sunlight executable as Sunshine runs it: the exported
+// copy when there is one (the sidecar shares it with steam-headless), else
+// this executable.
+func launchExe(exported string) string {
+	if exported != "" {
+		return exported
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return "sunlight"
+	}
+	return self
 }
 
 // exportBinary copies the running executable to dst (atomically), so the

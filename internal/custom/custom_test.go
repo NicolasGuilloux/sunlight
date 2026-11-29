@@ -184,6 +184,7 @@ func TestValidate(t *testing.T) {
 		{ID: "x", Name: "x", Games: []Entry{{Name: "No command"}}},
 		{ID: "x", Name: "x", Command: "a", Games: []Entry{{Name: "A"}, {Name: "a"}}},
 		{ID: "x", Name: "x", Command: "a", Games: []Entry{{Name: "A", Artwork: provider.Artwork{Portrait: "cover.png"}}}},
+		{ID: "x", Name: "x", Command: "a", Games: []Entry{{Name: "A", SteamGridDBID: -1}}},
 	}
 	for _, d := range bad {
 		if err := d.Validate(func(id string) bool { return id == "steam" }); err == nil {
@@ -219,12 +220,17 @@ func TestManager(t *testing.T) {
 	if e2.ID != "celeste-2" {
 		t.Errorf("second id %q", e2.ID)
 	}
-	if _, err := m.PutGame(ManualID, "celeste", Entry{Name: "Celeste DX", Command: "celeste"}); err != nil {
+	if _, err := m.PutGame(ManualID, "celeste", Entry{Name: "Celeste DX", Command: "celeste", IGDBID: 7, SteamGridDBID: 42}); err != nil {
 		t.Fatal(err)
 	}
 	games, _ := reg.Games(context.Background(), provider.Filter{}, provider.ListOptions{})
 	if got := names(games); !reflect.DeepEqual(got, []string{"celeste-2=Celeste", "celeste=Celeste DX"}) {
 		t.Errorf("games %v", got)
+	}
+	for _, g := range games {
+		if g.ID == "celeste" && (g.IGDBID != 7 || g.SteamGridDBID != 42) {
+			t.Errorf("ids not carried to the game: igdb %d steamgriddb %d", g.IGDBID, g.SteamGridDBID)
+		}
 	}
 	if err := m.DeleteGame(ManualID, "celeste-2"); err != nil {
 		t.Fatal(err)
@@ -306,7 +312,8 @@ func TestShortcutArtwork(t *testing.T) {
 	}
 	x := &shortcutIndex{root: steam}
 	a := x.artworkFor(rom)
-	if !strings.HasSuffix(a.Portrait, "3151709869p.png") || !strings.HasSuffix(a.Hero, "3151709869_hero.jpg") || a.Logo != "" {
+	if !strings.HasSuffix(a.Portrait, "3151709869p.png") || !strings.HasSuffix(a.Hero, "3151709869_hero.jpg") || a.Logo != "" ||
+		a.PortraitClean != "" { // Steam ROM Manager grids have the logo
 		t.Errorf("artwork %+v", a)
 	}
 	if !x.artworkFor("/other.xci").Empty() {

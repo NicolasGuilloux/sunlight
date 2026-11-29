@@ -54,7 +54,7 @@ func TestCustomProviderEndpoints(t *testing.T) {
 
 	// Add a game by hand, with a local cover and a text file as logo.
 	game := `{"name":"Celeste","command":"celeste","artwork":{"portrait":"` + filepath.Join(dir, "cover.png") +
-		`","logo":"` + filepath.Join(dir, "notes.txt") + `"}}`
+		`","portrait_clean":"` + filepath.Join(dir, "cover.png") + `","logo":"` + filepath.Join(dir, "notes.txt") + `"}}`
 	if code, _ := e.do(t, "POST", "/v1/manage/providers/custom/games", "", game, "Cookie", ck); code != http.StatusUnauthorized {
 		t.Errorf("no CSRF: %d", code)
 	}
@@ -69,18 +69,21 @@ func TestCustomProviderEndpoints(t *testing.T) {
 	// Devices see it, with the artwork served by the API.
 	code, body = e.do(t, "GET", "/v1/games/custom/celeste", device, "")
 	art, _ := body["artwork"].(map[string]any)
-	if code != 200 || art["portrait"] != "/v1/games/custom/celeste/artwork/portrait" || body["editable"] != true {
+	if code != 200 || art["portrait"] != "/v1/games/custom/celeste/artwork/portrait" ||
+		art["portrait_clean"] != "/v1/games/custom/celeste/artwork/portrait_clean" || body["editable"] != true {
 		t.Fatalf("game: %d %v", code, body)
 	}
-	req, _ := http.NewRequest("GET", e.srv.URL+"/v1/games/custom/celeste/artwork/portrait", nil)
-	req.Header.Set("Authorization", "Bearer "+device)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/png" {
-		t.Errorf("artwork: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	for _, kind := range []string{"portrait", "portrait_clean"} {
+		req, _ := http.NewRequest("GET", e.srv.URL+"/v1/games/custom/celeste/artwork/"+kind, nil)
+		req.Header.Set("Authorization", "Bearer "+device)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/png" {
+			t.Errorf("artwork %s: %d %s", kind, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
 	}
 	if code, _ := e.do(t, "GET", "/v1/games/custom/celeste/artwork/logo", device, ""); code != http.StatusNotFound {
 		t.Errorf("non-image file served: %d", code)

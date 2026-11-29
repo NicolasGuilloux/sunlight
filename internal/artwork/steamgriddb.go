@@ -37,44 +37,57 @@ type SteamGridDB struct {
 type assetKind struct {
 	path   string
 	params url.Values
-	set    func(*provider.Artwork, string)
+	kind   string // provider.ArtworkKinds
 }
 
 var assetKinds = []assetKind{
-	{"grids", url.Values{"dimensions": {"600x900"}}, func(a *provider.Artwork, u string) { a.Portrait = u }},
-	{"grids", url.Values{"dimensions": {"460x215,920x430"}}, func(a *provider.Artwork, u string) { a.Header = u }},
-	{"heroes", nil, func(a *provider.Artwork, u string) { a.Hero = u }},
-	{"logos", nil, func(a *provider.Artwork, u string) { a.Logo = u }},
-	{"icons", nil, func(a *provider.Artwork, u string) { a.Icon = u }},
+	{"grids", url.Values{"dimensions": {"600x900"}}, "portrait"},
+	{"grids", url.Values{"dimensions": {"600x900"}, "styles": {"no_logo"}}, "portrait_clean"},
+	{"grids", url.Values{"dimensions": {"460x215,920x430"}}, "header"},
+	{"heroes", nil, "hero"},
+	{"logos", nil, "logo"},
+	{"icons", nil, "icon"},
 }
 
-// Lookup identifies a game on SteamGridDB.
+// Lookup identifies a game on SteamGridDB: by its SteamGridDB id, else its
+// Steam app id, else its name.
 type Lookup struct {
+	GameID     int
 	SteamAppID uint32
 	Name       string
 }
 
-// Artwork fetches the best-rated static image of each kind. A Steam app id is
-// used directly; a name goes through the search first.
-func (c *SteamGridDB) Artwork(ctx context.Context, l Lookup) (provider.Artwork, error) {
-	var scope string
+// scope returns the API path of the game's assets.
+func (c *SteamGridDB) scope(ctx context.Context, l Lookup) (string, error) {
 	switch {
+	case l.GameID != 0:
+		return "game/" + strconv.Itoa(l.GameID), nil
 	case l.SteamAppID != 0:
-		scope = "steam/" + strconv.FormatUint(uint64(l.SteamAppID), 10)
+		return "steam/" + strconv.FormatUint(uint64(l.SteamAppID), 10), nil
 	case strings.TrimSpace(l.Name) != "":
 		id, err := c.Search(ctx, l.Name)
 		if err != nil {
-			return provider.Artwork{}, err
+			return "", err
 		}
-		scope = "game/" + strconv.Itoa(id)
-	default:
-		return provider.Artwork{}, ErrNoMatch
+		return "game/" + strconv.Itoa(id), nil
+	}
+	return "", ErrNoMatch
+}
+
+// Artwork fetches the best-rated static image of each kind.
+func (c *SteamGridDB) Artwork(ctx context.Context, l Lookup) (provider.Artwork, error) {
+	scope, err := c.scope(ctx, l)
+	if err != nil {
+		return provider.Artwork{}, err
 	}
 	var out provider.Artwork
 	for _, k := range assetKinds {
-		u, err := c.firstAsset(ctx, k, scope)
+		res, err := c.assets(ctx, k, scope)
+		if err == nil && (len(res) == 0 || res[0].URL == "") {
+			err = ErrNoMatch
+		}
 		if errors.Is(err, ErrNoMatch) {
-			if l.SteamAppID != 0 && k.path == "grids" && out.Empty() {
+			if l.GameID == 0 && l.SteamAppID != 0 && k.path == "grids" && out.Empty() {
 				return provider.Artwork{}, err // unknown app id, no need to ask the rest
 			}
 			continue
@@ -82,18 +95,55 @@ func (c *SteamGridDB) Artwork(ctx context.Context, l Lookup) (provider.Artwork, 
 		if err != nil {
 			return provider.Artwork{}, err
 		}
-		k.set(&out, u)
+		out.Set(k.kind, res[0].URL)
+	}
+	return out, nil
+}
+
+// Game is a game known to SteamGridDB.
+type Game struct {
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Year     int    `json:"year,omitempty"`
+	Verified bool   `json:"verified,omitempty"`
+}
+
+type apiGame struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	ReleaseDate int64  `json:"release_date"`
+	Verified    bool   `json:"verified"`
+}
+
+func (g apiGame) game() Game {
+	out := Game{ID: g.ID, Name: g.Name, Verified: g.Verified}
+	if g.ReleaseDate > 0 {
+		out.Year = time.Unix(g.ReleaseDate, 0).UTC().Year()
+	}
+	return out
+}
+
+// SearchGames lists the games whose name matches q, best first.
+func (c *SteamGridDB) SearchGames(ctx context.Context, q string) ([]Game, error) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return nil, ErrNoMatch
+	}
+	var res []apiGame
+	if err := c.get(ctx, "/search/autocomplete/"+url.PathEscape(q), nil, &res); err != nil {
+		return nil, err
+	}
+	out := make([]Game, len(res))
+	for i, r := range res {
+		out[i] = r.game()
 	}
 	return out, nil
 }
 
 // Search returns the SteamGridDB id of the best match for name.
 func (c *SteamGridDB) Search(ctx context.Context, name string) (int, error) {
-	var res []struct {
-		ID   int    `json:"id"`
-		Name string `json:"name"`
-	}
-	if err := c.get(ctx, "/search/autocomplete/"+url.PathEscape(strings.TrimSpace(name)), nil, &res); err != nil {
+	res, err := c.SearchGames(ctx, name)
+	if err != nil {
 		return 0, err
 	}
 	if len(res) == 0 {
@@ -101,28 +151,83 @@ func (c *SteamGridDB) Search(ctx context.Context, name string) (int, error) {
 	}
 	// Prefer an exact (case-insensitive) title over the first fuzzy result.
 	for _, r := range res {
-		if strings.EqualFold(r.Name, name) {
+		if strings.EqualFold(r.Name, strings.TrimSpace(name)) {
 			return r.ID, nil
 		}
 	}
 	return res[0].ID, nil
 }
 
-func (c *SteamGridDB) firstAsset(ctx context.Context, k assetKind, scope string) (string, error) {
+// Find returns the SteamGridDB game a lookup designates.
+func (c *SteamGridDB) Find(ctx context.Context, l Lookup) (Game, error) {
+	scope, err := c.scope(ctx, l)
+	if err != nil {
+		return Game{}, err
+	}
+	path := "/games/id/" + strings.TrimPrefix(scope, "game/")
+	if strings.HasPrefix(scope, "steam/") {
+		path = "/games/" + scope
+	}
+	var g apiGame
+	if err := c.get(ctx, path, nil, &g); err != nil {
+		return Game{}, err
+	}
+	if g.ID == 0 {
+		return Game{}, ErrNoMatch
+	}
+	return g.game(), nil
+}
+
+// asset is an image of the SteamGridDB API.
+type asset struct {
+	URL    string `json:"url"`
+	Thumb  string `json:"thumb"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Style  string `json:"style"`
+}
+
+// Candidates lists the static images of every kind for a game (the game
+// found is returned too), best rated first, at most limit per kind.
+func (c *SteamGridDB) Candidates(ctx context.Context, l Lookup, limit int) (Game, []provider.ArtworkCandidate, error) {
+	g, err := c.Find(ctx, l)
+	if err != nil {
+		return Game{}, nil, err
+	}
+	scope := "game/" + strconv.Itoa(g.ID)
+	var out []provider.ArtworkCandidate
+	for _, k := range assetKinds {
+		res, err := c.assets(ctx, k, scope)
+		if errors.Is(err, ErrNoMatch) {
+			continue
+		}
+		if err != nil {
+			return g, out, err
+		}
+		for i, a := range res {
+			if i == limit {
+				break
+			}
+			if a.URL == "" {
+				continue
+			}
+			out = append(out, provider.ArtworkCandidate{Kind: k.kind, URL: a.URL, Thumb: a.Thumb,
+				Width: a.Width, Height: a.Height, Source: "steamgriddb", Style: a.Style})
+		}
+	}
+	return g, out, nil
+}
+
+func (c *SteamGridDB) assets(ctx context.Context, k assetKind, scope string) ([]asset, error) {
 	q := url.Values{"types": {"static"}, "nsfw": {"false"}, "humor": {"false"}}
 	for key, v := range k.params {
 		q[key] = v
 	}
-	var res []struct {
-		URL string `json:"url"`
-	}
+	var res []asset
 	if err := c.get(ctx, "/"+k.path+"/"+scope, q, &res); err != nil {
-		return "", err
+		return nil, err
 	}
-	if len(res) == 0 || res[0].URL == "" {
-		return "", ErrNoMatch
-	}
-	return res[0].URL, nil
+	return res, nil
 }
 
 // APIKey returns the key in use.

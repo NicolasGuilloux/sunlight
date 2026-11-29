@@ -106,21 +106,103 @@ type image struct {
 }
 
 func (s *IGDB) Lookup(ctx context.Context, g provider.Game, lang string) (provider.Enrichment, error) {
+	best, err := s.find(ctx, g)
+	if err != nil {
+		return provider.Enrichment{}, err
+	}
+	return best.enrichment(lang), nil
+}
+
+func quote(q string) string {
+	return `"` + strings.NewReplacer(`\`, ``, `"`, ``).Replace(strings.TrimSpace(q)) + `"`
+}
+
+// find returns the IGDB game of g: its pinned id, else the best name match.
+func (s *IGDB) find(ctx context.Context, g provider.Game) (*igdbGame, error) {
 	var query string
 	if g.IGDBID != 0 {
 		query = igdbFields + " where id = " + strconv.FormatUint(g.IGDBID, 10) + ";"
 	} else {
-		query = igdbFields + ` search "` + strings.NewReplacer(`\`, ``, `"`, ``).Replace(g.Name) + `"; limit 15;`
+		query = igdbFields + " search " + quote(g.Name) + "; limit 15;"
 	}
 	var games []igdbGame
 	if err := s.post(ctx, "/games", query, &games); err != nil {
-		return provider.Enrichment{}, err
+		return nil, err
 	}
 	best := pick(games, g)
 	if best == nil {
-		return provider.Enrichment{}, ErrNoMatch
+		return nil, ErrNoMatch
 	}
-	return best.enrichment(lang), nil
+	return best, nil
+}
+
+// Game is a game known to IGDB, for choosing the right one.
+type Game struct {
+	ID        uint64   `json:"id"`
+	Name      string   `json:"name"`
+	Year      int      `json:"year,omitempty"`
+	Platforms []string `json:"platforms,omitempty"`
+	Cover     string   `json:"cover,omitempty"`
+	URL       string   `json:"url,omitempty"`
+}
+
+func (c *igdbGame) summary() Game {
+	out := Game{ID: c.ID, Name: c.Name, URL: c.URL}
+	if c.FirstReleaseDate > 0 {
+		out.Year = time.Unix(c.FirstReleaseDate, 0).UTC().Year()
+	}
+	for _, p := range c.Platforms {
+		if p.Abbreviation != "" {
+			out.Platforms = append(out.Platforms, p.Abbreviation)
+		}
+	}
+	if c.Cover != nil && c.Cover.ImageID != "" {
+		out.Cover = igdbImages + "t_cover_small_2x/" + c.Cover.ImageID + ".jpg"
+	}
+	return out
+}
+
+// SearchGames lists the games whose name matches q.
+func (s *IGDB) SearchGames(ctx context.Context, q string) ([]Game, error) {
+	if strings.TrimSpace(q) == "" {
+		return nil, ErrNoMatch
+	}
+	var games []igdbGame
+	query := "fields name,url,first_release_date,platforms.abbreviation,cover.image_id; search " + quote(q) + "; limit 20;"
+	if err := s.post(ctx, "/games", query, &games); err != nil {
+		return nil, err
+	}
+	out := make([]Game, len(games))
+	for i := range games {
+		out[i] = games[i].summary()
+	}
+	return out, nil
+}
+
+// Candidates returns the IGDB game of g and its images: the cover as a
+// portrait, artworks and screenshots as backgrounds and banners.
+func (s *IGDB) Candidates(ctx context.Context, g provider.Game) (Game, []provider.ArtworkCandidate, error) {
+	c, err := s.find(ctx, g)
+	if err != nil {
+		return Game{}, nil, err
+	}
+	var out []provider.ArtworkCandidate
+	img := func(kind, style, id, size, thumb string) {
+		out = append(out, provider.ArtworkCandidate{Kind: kind, Source: "igdb", Style: style,
+			URL: igdbImages + size + "/" + id + ".jpg", Thumb: igdbImages + thumb + "/" + id + ".jpg"})
+	}
+	if c.Cover != nil && c.Cover.ImageID != "" {
+		img("portrait", "cover", c.Cover.ImageID, "t_cover_big_2x", "t_cover_big")
+	}
+	for _, kind := range []string{"hero", "header"} {
+		for _, a := range c.Artworks {
+			img(kind, "artwork", a.ImageID, "t_1080p", "t_screenshot_med")
+		}
+		for _, a := range c.Screenshots {
+			img(kind, "screenshot", a.ImageID, "t_1080p", "t_screenshot_med")
+		}
+	}
+	return c.summary(), out, nil
 }
 
 // pick returns the result that matches the game's name (or its pinned id),

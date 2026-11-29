@@ -37,6 +37,84 @@ function append(el, children) {
   return el;
 }
 
+// Icons: 24x24 stroke glyphs. "c:cx,cy,r" is a circle, "r:x,y,w,h,rx" a
+// rectangle, anything else path data.
+const icons = {
+  library: ["r:3,3,7,7,1.5", "r:14,3,7,7,1.5", "r:14,14,7,7,1.5", "r:3,14,7,7,1.5"],
+  providers: ["M12 2 2 7l10 5 10-5-10-5z", "m2 17 10 5 10-5", "m2 12 10 5 10-5"],
+  activity: ["M22 12h-4l-3 9L9 3l-3 9H2"],
+  devices: ["r:5,2,14,20,2.5", "M12 18h.01"],
+  system: ["r:2,2,20,8,2", "r:2,14,20,8,2", "M6 6h.01", "M6 18h.01"],
+  logs: ["m4 17 6-6-6-6", "M12 19h8"],
+  settings: ["M21 4h-7", "M10 4H3", "M21 12h-9", "M8 12H3", "M21 20h-5", "M12 20H3", "M14 2v4", "M8 10v4", "M16 18v4"],
+  logout: ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "m16 17 5-5-5-5", "M21 12H9"],
+  search: ["c:11,11,7.5", "m21 21-4.3-4.3"],
+  play: ["M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"],
+  stop: ["r:5,5,14,14,2.5"],
+  plus: ["M5 12h14", "M12 5v14"],
+  refresh: ["M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8", "M21 3v5h-5", "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16", "M8 16H3v5"],
+  download: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "m7 10 5 5 5-5", "M12 15V3"],
+  trash: ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"],
+  edit: ["M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"],
+  back: ["m12 19-7-7 7-7", "M19 12H5"],
+  check: ["M20 6 9 17l-5-5"],
+  x: ["M18 6 6 18", "m6 6 12 12"],
+  info: ["c:12,12,10", "M12 16v-4", "M12 8h.01"],
+  alert: ["c:12,12,10", "M12 8v4", "M12 16h.01"],
+  external: ["M15 3h6v6", "M10 14 21 3", "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"],
+  copy: ["r:8,8,14,14,2", "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"],
+  gamepad: ["r:2,6,20,12,4", "M6 12h4", "M8 10v4", "M15 13h.01", "M18 11h.01"],
+  clock: ["c:12,12,10", "M12 6v6l4 2"],
+  disk: ["M22 12H2", "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z", "M6 16h.01", "M10 16h.01"],
+  key: ["c:7.5,15.5,5.5", "m21 2-9.6 9.6", "m15.5 7.5 3 3L22 7l-3-3"],
+  lock: ["r:3,11,18,11,2", "M7 11V7a5 5 0 0 1 10 0v4"],
+  sparkles: ["M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z", "M19 3v4", "M21 5h-4"],
+  folder: ["M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"],
+  steam: ["c:12,12,10", "c:15,9,2.5", "c:8.5,15.5,2", "m10.3 14.6 2.7-3.9"],
+  terminal: ["r:2,3,20,18,2", "m7 9 3 3-3 3", "M13 15h4"],
+  hidden: ["M9.88 9.88a3 3 0 1 0 4.24 4.24", "M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68", "M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61", "M2 2l20 20"],
+  pause: ["r:6,4,4,16,1", "r:14,4,4,16,1"],
+  globe: ["c:12,12,10", "M2 12h20", "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"],
+  image: ["r:3,3,18,18,2", "c:9,9,2", "m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"],
+  link: ["M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71", "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"],
+};
+
+const SVG = "http://www.w3.org/2000/svg";
+function icon(name, cls = "") {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", `icon ${cls}`.trim());
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of icons[name] || []) {
+    let el;
+    if (d.startsWith("c:")) {
+      const [cx, cy, r] = d.slice(2).split(",");
+      el = document.createElementNS(SVG, "circle");
+      el.setAttribute("cx", cx); el.setAttribute("cy", cy); el.setAttribute("r", r);
+    } else if (d.startsWith("r:")) {
+      const [x, y, w, hh, rx] = d.slice(2).split(",");
+      el = document.createElementNS(SVG, "rect");
+      el.setAttribute("x", x); el.setAttribute("y", y); el.setAttribute("width", w); el.setAttribute("height", hh);
+      if (rx) el.setAttribute("rx", rx);
+    } else {
+      el = document.createElementNS(SVG, "path");
+      el.setAttribute("d", d);
+    }
+    svg.append(el);
+  }
+  return svg;
+}
+
+function empty(iconName, ...text) {
+  return h("div", { class: "empty" }, icon(iconName), h("div", {}, ...text));
+}
+
+// tableIn wraps a table in a flush panel that scrolls sideways when narrow.
+function tableIn(headers, rows) {
+  return h("div", { class: "panel flush" }, h("div", { class: "table-wrap" },
+    h("table", {}, h("thead", {}, h("tr", {}, headers.map((t) => h("th", {}, t)))), h("tbody", {}, rows))));
+}
+
 function clear(el) {
   while (el.firstChild) el.removeChild(el.firstChild);
   return el;
@@ -84,7 +162,7 @@ const stateLabels = {
 function toast(message, kind = "") {
   let box = document.querySelector(".toasts");
   if (!box) { box = h("div", { class: "toasts", role: "status" }); document.body.append(box); }
-  const t = h("div", { class: `toast ${kind}` }, message);
+  const t = h("div", { class: `toast ${kind}` }, icon(kind === "error" ? "alert" : kind === "ok" ? "check" : "info"), h("div", {}, message));
   box.append(t);
   setTimeout(() => t.remove(), kind === "error" ? 8000 : 5000);
 }
@@ -154,10 +232,10 @@ function showLogin(message) {
     },
   },
   h("img", { src: "/assets/icon.svg", alt: "" }),
-  h("h1", {}, "Sunlight"),
-  h("p", { class: "muted small" }, "Enter the web password. It was printed in the logs on the first start; ",
-    h("span", { class: "mono" }, "sunlight web reset-password"), " on the PC sets a new one."),
-  pw, err, btn);
+  h("div", {}, h("h1", {}, "Sunlight"), h("p", { class: "muted small" }, "Your game library, streamed.")),
+  pw, err, btn,
+  h("p", { class: "muted small" }, "The password was printed in the logs on the first start; ",
+    h("span", { class: "mono" }, "sunlight web reset-password"), " on the PC sets a new one."));
   app.append(h("div", { class: "login-wrap" }, form));
   pw.focus();
 }
@@ -175,17 +253,28 @@ const navItems = [
 function renderShell() {
   const app = clear(document.getElementById("app"));
   const nav = h("nav", { class: "nav" }, navItems.map(([id, label]) =>
-    h("a", { href: `#/${id}`, "data-nav": id }, h("span", {}, label), h("span", { class: "count hidden", "data-count": id }))));
-  const logout = h("button", { class: "btn link", onclick: async () => {
+    h("a", { href: `#/${id}`, "data-nav": id }, icon(id), h("span", { class: "label" }, label), h("span", { class: "count hidden", "data-count": id }))));
+  const logout = h("button", { class: "btn link", title: "Log out", onclick: async () => {
     await api("POST", "/v1/web/logout").catch(() => {});
     showLogin();
-  } }, "Log out");
+  } }, icon("logout"), h("span", { class: "label" }, "Log out"));
   app.append(h("div", { class: "shell" },
     h("aside", { class: "sidebar" },
-      h("div", { class: "brand" }, h("img", { src: "/assets/icon.svg", alt: "" }), "Sunlight"),
-      nav, h("div", { class: "grow" }), logout),
+      h("a", { class: "brand", href: "#/library" }, h("img", { src: "/assets/icon.svg", alt: "" }),
+        h("div", {}, h("div", { class: "name" }, "Sunlight"),
+          h("div", { class: "server", id: "server-line" }, h("span", { class: "status-dot wait", id: "live-dot" }), h("span", { id: "server-name" }, "Connecting…")))),
+      nav, h("div", { class: "grow" }), h("div", { class: "foot" }, logout)),
     h("main", { class: "main", id: "view" })));
   updateCounts();
+  api("GET", "/v1/info").then((info) => {
+    const el = document.getElementById("server-name");
+    if (el) { el.textContent = info.name; el.parentElement.title = `${info.name}: live updates`; }
+  }).catch(() => {});
+}
+
+function setLive(status) {
+  const dot = document.getElementById("live-dot");
+  if (dot) dot.className = `status-dot ${status}`;
 }
 
 function updateCounts() {
@@ -275,7 +364,9 @@ function connectEvents() {
     toast(s.end_reason === "failed" ? `${s.name} failed: ${s.error}` : `${s.name} ended`, s.end_reason === "failed" ? "error" : "");
   });
   on("game.launch_requested", (p) => toast(`${p.name} is waiting for Sunshine`));
+  es.onopen = () => setLive("on");
   es.onerror = () => {
+    setLive(es.readyState === EventSource.CLOSED ? "off" : "wait");
     if (es.readyState === EventSource.CLOSED) setTimeout(() => state.session && connectEvents(), 3000);
   };
 }
@@ -304,12 +395,12 @@ async function route(soft = false) {
   const r = parseHash();
   state.route = r;
   for (const a of document.querySelectorAll("[data-nav]")) {
-    const section = { game: "library", edit: "library", provider: "providers" }[r.name] || r.name;
+    const section = { game: "library", edit: "library", media: "library", provider: "providers" }[r.name] || r.name;
     a.classList.toggle("active", a.dataset.nav === section);
   }
   const view = document.getElementById("view");
   if (!view) return;
-  const views = { library: viewLibrary, game: viewGame, edit: viewGameEdit, providers: viewProviders, provider: viewProviderEdit,
+  const views = { library: viewLibrary, game: viewGame, edit: viewGameEdit, media: viewMedia, providers: viewProviders, provider: viewProviderEdit,
     activity: viewActivity, devices: viewDevices, system: viewSystem, logs: viewLogs, settings: viewSettings };
   const fn = views[r.name] || viewLibrary;
   const seq = ++routeSeq;
@@ -321,6 +412,8 @@ async function route(soft = false) {
     const keep = soft && active && active.id ? active.id : null;
     const sel = keep && active.selectionStart;
     clear(view).append(content);
+    placeSunshineBanner();
+    if (!soft) refreshSunshineApp();
     const af = !soft && view.querySelector("[data-autofocus]");
     if (af) af.focus();
     if (soft) {
@@ -334,11 +427,82 @@ async function route(soft = false) {
     }
   } catch (e) {
     if (e.status === 401) return;
-    clear(view).append(h("div", { class: "empty" }, e.message));
+    clear(view).append(empty("alert", e.message));
   }
 }
 
 window.addEventListener("hashchange", () => route());
+
+// ---------------------------------------------------------------------------
+// Sunshine app: Moonshine starts every game by streaming one Sunshine app
+// whose command is `sunlight launch`. Without it nothing can start, so every
+// page says so and offers to add it.
+
+const sunshineApp = { check: null, added: null };
+
+async function refreshSunshineApp() {
+  if (!state.session) return;
+  try { sunshineApp.check = await api("GET", "/v1/manage/sunshine/app"); } catch { return; }
+  placeSunshineBanner();
+}
+window.addEventListener("focus", () => refreshSunshineApp());
+
+function placeSunshineBanner() {
+  const view = document.getElementById("view");
+  if (!view) return;
+  for (const old of view.querySelectorAll(":scope > .sunshine-banner")) old.remove();
+  const b = sunshineBanner();
+  if (b) view.prepend(b);
+}
+
+function sunshineBanner() {
+  const c = sunshineApp.check;
+  const mono = (t) => h("span", { class: "mono" }, t);
+  if (sunshineApp.added) {
+    const a = sunshineApp.added;
+    return h("div", { class: "panel sunshine-banner info", role: "status" },
+      h("div", { class: "head" }, icon("check"), h("strong", {}, `The “${a.check.name}” app is in Sunshine's app list again`),
+        h("button", { class: "btn small ghost icon-only", title: "Dismiss", "aria-label": "Dismiss", onclick: () => { sunshineApp.added = null; placeSunshineBanner(); } }, icon("x"))),
+      h("p", {}, "Sunshine reads its app list when it starts: ", h("strong", {}, "restart Sunshine"),
+        " (with no stream running), or save any app in Sunshine's web UI, before launching a game. Until then Moonlight and Moonshine still do not see it."),
+      h("p", { class: "small muted" }, "Written to ", mono(a.check.file), a.backup ? [", previous file kept as ", mono(a.backup)] : null, "."));
+  }
+  if (!c || (c.status !== "missing" && c.status !== "wrong_command")) return null;
+  const e = c.expected;
+  const missing = c.status === "missing";
+  const add = h("button", { class: "btn primary", onclick: async (ev) => {
+    const res = await act(ev.currentTarget, () => api("POST", "/v1/manage/sunshine/app"));
+    if (!res) return;
+    sunshineApp.check = res.check;
+    sunshineApp.added = res;
+    placeSunshineBanner();
+  } }, icon("plus"), missing ? `Add the “${c.name}” app to Sunshine` : `Fix the “${c.name}” app in Sunshine`);
+  const entry = JSON.stringify(e, null, 2);
+  const row = (k, v) => [h("dt", {}, k), h("dd", {}, v)];
+  return h("div", { class: "panel sunshine-banner", role: "alert" },
+    h("div", { class: "head" }, icon("alert"), h("strong", {}, missing
+      ? `Games cannot start: Sunshine has no “${c.name}” app`
+      : `Games cannot start: the “${c.name}” app in Sunshine runs another command`)),
+    h("p", {}, "Moonshine starts every game the same way: it queues the game here, then streams the Sunshine app ",
+      h("strong", {}, `“${c.name}”`), ", whose command ", mono(e.cmd), " starts the queued game. ",
+      missing ? "That app is no longer in Sunshine's app list, so a stream has nothing to start: every launch waits, then fails."
+        : ["Its command is ", mono(c.command || "(empty)"), ", which does not start the queued game: every launch waits, then fails."]),
+    c.other_name ? h("p", { class: "small" }, "The app ", h("strong", {}, `“${c.other_name}”`), " runs ", mono("sunlight launch"),
+      `: it was probably renamed. Moonshine looks for “${c.name}” (the --sunshine-app setting).`) : null,
+    h("div", { class: "row" }, c.writable ? add : h("span", { class: "small warn" }, icon("alert"), " Sunlight cannot write ", mono(c.file), ": add the app by hand.")),
+    h("details", { class: "small" },
+      h("summary", {}, "Add it by hand in Sunshine's web UI (Applications › Add new)"),
+      h("div", { class: "stack tight" },
+        h("dl", { class: "kv small" },
+          row("Application name", mono(e.name)),
+          row("Command", mono(e.cmd)),
+          row("Command preparations", ["Do: empty, Undo: ", mono(e["prep-cmd"][0].undo)]),
+          row("Auto-detach", "off (“continue streaming if the application exits quickly” unchecked)"),
+          row("Exit timeout", mono(`${e["exit-timeout"]} s`))),
+        h("p", { class: "muted" }, "Or add this entry to the apps list of ", mono(c.file), ", then restart Sunshine:"),
+        h("pre", { class: "mono code" }, entry),
+        h("div", { class: "row" }, h("button", { class: "btn small", type: "button", onclick: () => navigator.clipboard.writeText(entry).then(() => toast("Copied", "ok"), () => toast("Copy failed", "error")) }, icon("copy"), "Copy the entry")))));
+}
 
 function providerOf(id) {
   return state.providers.find((p) => p.id === id) || { id, name: id, capabilities: {} };
@@ -379,21 +543,24 @@ async function viewLibrary(r) {
   };
 
   let searchTimer;
-  const search = h("input", {
-    type: "search", id: "library-search", placeholder: "Search games", value: q.get("q") || "",
+  const searchInput = h("input", {
+    type: "search", id: "library-search", placeholder: "Search games", value: q.get("q") || "", "aria-label": "Search games",
     oninput: (e) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => setOne("q", e.target.value.trim()), 300); },
   });
-  const providerSelect = h("select", { onchange: (e) => setOne("provider", e.target.value), "aria-label": "Provider" },
-    h("option", { value: "" }, "All providers"),
-    state.providers.map((p) => h("option", { value: p.id, selected: q.get("provider") === p.id }, p.name)));
-  const installedSelect = h("select", { onchange: (e) => setOne("installed", e.target.value), "aria-label": "Installed" },
-    h("option", { value: "" }, "Installed and not installed"),
-    h("option", { value: "true", selected: q.get("installed") === "true" }, "Installed"),
-    h("option", { value: "false", selected: q.get("installed") === "false" }, "Not installed"));
-  const refresh = h("button", { class: "btn", title: "Rescan the libraries and query the owned games again", onclick: (e) =>
-    act(e.currentTarget, async () => { await api("GET", "/v1/games?refresh=true"); route(true); }, "Library refreshed") }, "Refresh");
+  const search = h("label", { class: "search" }, icon("search"), searchInput);
+  const providerSelect = state.providers.length > 1
+    ? h("select", { onchange: (e) => setOne("provider", e.target.value), "aria-label": "Provider" },
+      h("option", { value: "" }, "All providers"),
+      state.providers.map((p) => h("option", { value: p.id, selected: q.get("provider") === p.id }, p.name)))
+    : null;
+  const installed = q.get("installed") || "";
+  const seg = h("div", { class: "seg", role: "group", "aria-label": "Installed" },
+    [["", "All"], ["true", "Installed"], ["false", "Not installed"]].map(([v, label]) =>
+      h("button", { type: "button", class: installed === v ? "on" : "", "aria-pressed": String(installed === v), onclick: () => setOne("installed", v) }, label)));
+  const refresh = h("button", { class: "btn icon-only", title: "Rescan the libraries and query the owned games again", "aria-label": "Refresh", onclick: (e) =>
+    act(e.currentTarget, async () => { await api("GET", "/v1/games?refresh=true"); route(true); }, "Library refreshed") }, icon("refresh"));
   const add = state.providers.some((p) => p.id === "custom")
-    ? h("a", { class: "btn primary", href: "#/edit/custom/new", title: "Add a game by hand: a name and the command that starts it" }, "+ Add game")
+    ? h("a", { class: "btn primary", href: "#/edit/custom/new", title: "Add a game by hand: a name and the command that starts it" }, icon("plus"), "Add game")
     : null;
 
   const chipRow = (label, key, counts, limit) => {
@@ -406,32 +573,58 @@ async function viewLibrary(r) {
       ? h("button", { class: "chip more", onclick: () => { state.expanded[key] = !state.expanded[key]; route(true); } },
         state.expanded[key] ? "Show less" : `+${counts.length - limit} more`)
       : null;
-    return h("div", {},
+    return h("div", { class: "row-label" },
       h("div", { class: "chips-label" }, label),
       h("div", { class: "chips" }, shown.map((c) => {
         const on = selected.some((s) => s.toLowerCase() === c.name.toLowerCase());
         return h("button", { class: `chip${on ? " on" : ""}`, onclick: () => toggle(key, c.name), "aria-pressed": String(on) },
-          c.name, c.count ? h("span", { class: "n" }, c.count) : null);
+          on ? icon("check") : null, c.name, c.count ? h("span", { class: "n" }, c.count) : null);
       }), more));
   };
+  const rows = [chipRow("Categories", "category", facets.categories, 10), chipRow("Tags", "tag", facets.tags, 10)].filter(Boolean);
+  const filters = rows.length ? h("div", { class: "filters" }, rows) : null;
+
+  // Recently played, only on the unfiltered library.
+  const unfiltered = ![...q.keys()].length;
+  const recent = unfiltered ? games.filter((g) => g.last_played && g.installed)
+    .sort((a, b) => new Date(b.last_played) - new Date(a.last_played)).slice(0, 6) : [];
 
   const grid = games.length
     ? h("div", { class: "library" }, games.map(gameCard))
-    : h("div", { class: "empty" }, "No game matches these filters.");
+    : empty("gamepad", unfiltered ? "No game yet." : "No game matches these filters.");
 
-  return h("div", {},
-    h("div", { class: "page-head" }, h("h1", {}, "Library"), h("span", { class: "muted" }, `${games.length} games`)),
-    h("div", { class: "toolbar" }, search, providerSelect, installedSelect, refresh, add),
-    chipRow("Categories", "category", facets.categories, 12),
-    chipRow("Tags", "tag", facets.tags, 12),
+  const installedCount = games.filter((g) => g.installed).length;
+  return h("div", { class: "page" },
+    h("div", { class: "page-head" },
+      h("div", {}, h("h1", {}, "Library"),
+        h("div", { class: "sub" }, `${games.length} game${games.length === 1 ? "" : "s"}`, unfiltered && installedCount !== games.length ? ` · ${installedCount} installed` : "")),
+      h("div", { class: "actions" }, refresh, add)),
+    recent.length >= 2 ? [h("h2", {}, icon("clock"), "Recently played"), h("div", { class: "recent" }, recent.map(recentCard)), h("h2", {}, "All games")] : null,
+    h("div", { class: "toolbar" }, search, seg, providerSelect),
+    filters,
     grid);
+}
+
+function recentCard(g) {
+  const art = g.artwork && (g.artwork.header || g.artwork.hero);
+  const card = h("a", { class: "recent-card", href: `#/game/${encodeURIComponent(g.provider)}/${encodeURIComponent(g.id)}` });
+  if (art) {
+    const img = h("img", { src: art, alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
+    img.addEventListener("error", () => img.replaceWith(h("div", { class: "fallback" }, g.name)));
+    card.append(img);
+  } else {
+    card.append(h("div", { class: "fallback" }, g.name));
+  }
+  card.append(h("div", { class: "info" }, h("strong", {}, g.name),
+    h("span", {}, g.running ? "Running now" : ago(g.last_played), g.playtime_minutes ? ` · ${duration(g.playtime_minutes * 60)} played` : "")));
+  return card;
 }
 
 function gameCard(g) {
   const dl = state.downloads.find((d) => d.provider === g.provider && d.id === g.id);
   const progress = dl ? dl.progress : g.progress;
   const cover = h("div", { class: "cover" });
-  const fallback = h("div", { class: "fallback" }, g.name);
+  const fallback = h("div", { class: "fallback" }, icon("gamepad"), g.name);
   if (g.artwork && g.artwork.portrait) {
     const img = h("img", { src: g.artwork.portrait, alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
     img.addEventListener("error", () => { img.remove(); cover.prepend(fallback); });
@@ -468,52 +661,77 @@ async function viewGame(r) {
 
   const actions = h("div", { class: "actions" });
   if (caps.launch && g.installed && !g.running) {
-    actions.append(h("button", { class: "btn primary", onclick: (e) => act(e.currentTarget, () => api("POST", `${base}/launch`),
-      (res) => `${g.name} is queued: start the “${res.sunshine_app}” app in Moonshine or Moonlight within 2 minutes`) }, "▶ Launch"));
+    actions.append(h("button", { class: "btn primary large", onclick: (e) => act(e.currentTarget, () => api("POST", `${base}/launch`),
+      (res) => {
+        if (res.sunshine_app_status) { refreshSunshineApp(); return `${g.name} is queued, but Sunshine has no working “${res.sunshine_app}” app: it cannot start (see the banner)`; }
+        return `${g.name} is queued: start the “${res.sunshine_app}” app in Moonshine or Moonlight within 2 minutes`;
+      }) }, icon("play", "fill"), "Launch"));
   }
   if (caps.stop && g.running) {
-    actions.append(h("button", { class: "btn danger solid", onclick: (e) => act(e.currentTarget, () => api("POST", `${base}/stop`), `Stopping ${g.name}`) }, "■ Stop"));
+    actions.append(h("button", { class: "btn danger solid large", onclick: (e) => act(e.currentTarget, () => api("POST", `${base}/stop`), `Stopping ${g.name}`) }, icon("stop", "fill"), "Stop"));
   }
   if (caps.install && !g.installed && !dl) {
-    actions.append(h("button", { class: "btn primary", onclick: (e) => act(e.currentTarget, () => api("POST", `${base}/install`), `Install of ${g.name} requested`) }, "Install"));
+    actions.append(h("button", { class: "btn primary large", onclick: (e) => act(e.currentTarget, () => api("POST", `${base}/install`), `Install of ${g.name} requested`) }, icon("download"), "Install"));
   }
-  if (caps.install && g.installed && !g.running) {
-    actions.append(h("button", { class: "btn danger", onclick: (e) => {
-      if (!window.confirm(`Uninstall ${g.name}? Steam may ask for a confirmation on the PC.`)) return;
-      act(e.currentTarget, () => api("POST", `${base}/uninstall`), `Uninstall of ${g.name} requested`);
-    } }, "Uninstall"));
+  const secondary = [];
+  if (state.session) {
+    secondary.push(h("a", { class: "btn large", href: `#/media/${encodeURIComponent(g.provider)}/${encodeURIComponent(g.id)}`,
+      title: "Choose the artwork among what SteamGridDB, IGDB and the provider offer, and the games they come from" }, icon("image"), "Artwork"));
   }
   if (caps.edit) {
     // A game found by a folder scan has a library; it can be hidden, and
     // edited through an entry that overrides what the scan found.
     const scanned = Boolean(g.library);
-    actions.append(h("a", { class: "btn", href: `#/edit/${encodeURIComponent(g.provider)}/${encodeURIComponent(g.id)}`,
-      title: scanned ? "Override the name, artwork, labels or command of this scanned game" : "Change this game" }, "Edit"));
-    actions.append(h("button", { class: "btn danger", onclick: async (e) => {
+    secondary.push(h("a", { class: "btn large", href: `#/edit/${encodeURIComponent(g.provider)}/${encodeURIComponent(g.id)}`,
+      title: scanned ? "Override the name, artwork, labels or command of this scanned game" : "Change this game" }, icon("edit"), "Edit"));
+    secondary.push(h("button", { class: "btn danger large icon-only", title: scanned ? "Hide" : "Remove", "aria-label": scanned ? "Hide" : "Remove", onclick: async (e) => {
       const what = scanned ? `Hide ${g.name}? The file stays on disk; remove its id from "hidden" in the provider definition to show it again.` : `Remove ${g.name} from ${p.name}?`;
       if (!window.confirm(what)) return;
       const ok = await act(e.currentTarget, () => api("DELETE", `/v1/manage/providers/${encodeURIComponent(g.provider)}/games/${encodeURIComponent(g.id)}`).then(() => true),
         scanned ? `${g.name} hidden` : `${g.name} removed`);
       if (ok) location.hash = "#/library";
-    } }, scanned ? "Hide" : "Remove"));
+    } }, icon(scanned ? "hidden" : "trash")));
   }
+  if (caps.install && g.installed && !g.running) {
+    secondary.push(h("button", { class: "btn danger large", onclick: (e) => {
+      if (!window.confirm(`Uninstall ${g.name}? Steam may ask for a confirmation on the PC.`)) return;
+      act(e.currentTarget, () => api("POST", `${base}/uninstall`), `Uninstall of ${g.name} requested`);
+    } }, icon("trash"), "Uninstall"));
+  }
+  append(actions, secondary);
 
   const heroImg = g.artwork && (g.artwork.hero || g.artwork.header);
   const hero = h("div", { class: "hero" });
+  let ambient = null;
   if (heroImg) {
     const img = h("img", { class: "bg", src: heroImg, alt: "", referrerpolicy: "no-referrer" });
     img.addEventListener("error", () => img.remove());
     hero.append(img);
+    const amb = h("img", { src: heroImg, alt: "", referrerpolicy: "no-referrer" });
+    amb.addEventListener("error", () => amb.remove());
+    ambient = h("div", { class: "ambient", "aria-hidden": "true" }, amb);
   }
   const title = g.artwork && g.artwork.logo
     ? (() => { const l = h("img", { class: "logo", src: g.artwork.logo, alt: g.name, referrerpolicy: "no-referrer" });
       l.addEventListener("error", () => l.replaceWith(h("h1", {}, g.name))); return l; })()
     : h("h1", {}, g.name);
-  hero.append(h("div", { class: "over" }, title, actions));
+  const year = d.release_date && (d.release_date.match(/\b(19|20)\d{2}\b/) || [])[0];
+  const pill = (iconName, text, cls = "") => h("span", { class: `pill ${cls}`.trim() }, iconName ? icon(iconName) : null, text);
+  const meta = h("div", { class: "meta" },
+    g.running ? pill(null, "Running", "running") : null,
+    pill(g.provider === "steam" ? "steam" : "gamepad", p.name),
+    !g.installed && !dl ? pill(null, "Not installed") : null,
+    year ? pill(null, year) : null,
+    (d.developers || [])[0] ? pill(null, d.developers[0]) : null,
+    g.playtime_minutes ? pill("clock", duration(g.playtime_minutes * 60)) : null,
+    g.size_on_disk ? pill("disk", bytes(g.size_on_disk)) : null);
+  hero.append(h("div", { class: "over" },
+    h("div", { class: "title-block" }, title, meta),
+    h("div", { class: "bottom" }, actions)));
 
   const download = dl || (g.progress && g.state !== "installed" ? { progress: g.progress, state: g.state } : null);
-  const downloadPanel = download ? h("div", { class: "panel stack" },
-    h("div", { class: "row spread" }, h("strong", {}, stateLabels[download.state] || download.state),
+  const downloadPanel = download ? h("div", { class: "panel stack download-panel" },
+    h("div", { class: "row spread" }, h("h3", {}, icon(download.state === "paused" ? "pause" : "download"), stateLabels[download.state] || download.state),
       h("span", { class: "muted small" }, `${bytes(download.progress.bytes_downloaded)} / ${bytes(download.progress.bytes_total)}`,
         download.progress.speed_bps ? ` · ${bytes(download.progress.speed_bps)}/s` : "",
         download.progress.eta_seconds ? ` · ${duration(download.progress.eta_seconds)} left` : "")),
@@ -523,25 +741,34 @@ async function viewGame(r) {
   const chips = (items) => items && items.length ? h("div", { class: "chips" }, items.map((t) => h("span", { class: "chip static" }, t))) : null;
   const libLink = (key, value) => h("a", { class: "chip", href: `#/library?${new URLSearchParams([[key, value]])}` }, value);
 
+  let description;
+  if (d.description) {
+    description = h("div", { class: "description" }, d.description);
+    if (d.description.length > 900) {
+      description.classList.add("clamped");
+      const more = h("button", { class: "btn small ghost", onclick: () => { description.classList.remove("clamped"); more.remove(); } }, "Read more");
+      description = h("div", { class: "stack tight" }, description, more);
+    }
+  } else {
+    description = h("p", { class: "muted" }, caps.metadata ? "No description available." : `${p.name} provides no description.`);
+  }
+
   const main = h("div", { class: "stack" },
     downloadPanel,
-    d.short_description ? h("p", {}, h("strong", {}, d.short_description)) : null,
-    d.description ? h("div", { class: "description" }, d.description) : h("p", { class: "muted" }, caps.metadata ? "No description available." : `${p.name} provides no description.`),
-    d.screenshots && d.screenshots.length ? h("div", {}, h("h2", {}, "Screenshots"),
+    d.short_description && d.short_description !== d.description ? h("p", { class: "lead-text" }, d.short_description) : null,
+    description,
+    d.screenshots && d.screenshots.length ? h("div", {}, h("h2", {}, "Screenshots", h("span", { class: "n" }, Math.min(12, d.screenshots.length))),
       h("div", { class: "shots" }, d.screenshots.slice(0, 12).map((s) =>
         h("a", { href: s.full, target: "_blank", rel: "noopener noreferrer" }, h("img", { src: s.thumbnail || s.full, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }))))) : null,
     d.movies && d.movies.find((m) => m.mp4) ? h("div", {}, h("h2", {}, "Trailer"), (() => {
       const m = d.movies.find((x) => x.mp4);
-      const v = h("video", { controls: true, preload: "none", poster: m.thumbnail || null, src: m.mp4 });
-      v.style.width = "100%"; v.style.borderRadius = "10px";
-      return v;
+      return h("video", { class: "trailer", controls: true, preload: "none", poster: m.thumbnail || null, src: m.mp4 });
     })()) : d.movies && d.movies.find((m) => m.youtube) ? h("div", {}, h("h2", {}, "Videos"),
       h("div", { class: "shots" }, d.movies.filter((m) => m.youtube).slice(0, 6).map((m) =>
         h("a", { class: "video", href: `https://www.youtube.com/watch?v=${encodeURIComponent(m.youtube)}`, target: "_blank", rel: "noopener noreferrer", title: m.name || "Video" },
-          h("img", { src: m.thumbnail, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }), h("span", { class: "play" }, "▶"))))) : null);
+          h("img", { src: m.thumbnail, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }), h("span", { class: "play" }, h("span", {}, icon("play", "fill"))))))) : null);
 
   const facts = [
-    ["Provider", p.name],
     ["State", g.running ? "Running" : stateLabels[g.state] || g.state],
     ["Developers", (d.developers || []).join(", ")],
     ["Publishers", (d.publishers || []).join(", ")],
@@ -553,23 +780,27 @@ async function viewGame(r) {
     ["Size", g.size_on_disk ? bytes(g.size_on_disk) : ""],
     ["Playtime", g.playtime_minutes ? duration(g.playtime_minutes * 60) : ""],
     ["Last played", g.last_played ? new Date(g.last_played).toLocaleString() : ""],
+    ["Provider", p.name],
     ["Folder", g.install_dir],
     ["Id", `${g.provider}/${g.id}`],
   ].filter(([, v]) => v);
 
-  const side = h("div", { class: "stack" },
-    g.artwork && g.artwork.portrait ? h("img", { class: "side-cover", src: g.artwork.portrait, alt: "", referrerpolicy: "no-referrer" }) : null,
-    h("div", { class: "panel" }, h("dl", { class: "kv" }, facts.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))),
+  const side = h("div", { class: "stack side" },
+    g.artwork && g.artwork.portrait ? (() => {
+      const c = h("img", { class: "side-cover", src: g.artwork.portrait, alt: "", referrerpolicy: "no-referrer" });
+      c.addEventListener("error", () => c.remove()); return c; })() : null,
+    h("div", { class: "panel" }, h("dl", { class: "kv small lines" }, facts.map(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Folder" || k === "Id" ? "mono" : null }, v)]))),
     g.categories && g.categories.length ? h("div", {}, h("div", { class: "chips-label" }, "Categories"), h("div", { class: "chips" }, g.categories.map((c) => libLink("category", c)))) : null,
     g.tags && g.tags.length ? h("div", {}, h("div", { class: "chips-label" }, "Tags"), h("div", { class: "chips" }, g.tags.map((t) => libLink("tag", t)))) : null,
     d.website || d.url ? h("div", { class: "row" },
-      d.website ? h("a", { class: "btn small", href: d.website, target: "_blank", rel: "noopener noreferrer" }, "Website") : null,
-      d.url ? h("a", { class: "btn small", href: d.url, target: "_blank", rel: "noopener noreferrer" }, sourceName(d.url)) : null) : null,
+      d.website ? h("a", { class: "btn small", href: d.website, target: "_blank", rel: "noopener noreferrer" }, icon("globe"), "Website") : null,
+      d.url ? h("a", { class: "btn small", href: d.url, target: "_blank", rel: "noopener noreferrer" }, icon("external"), sourceName(d.url)) : null) : null,
     d.source && d.source !== "custom" ? h("div", { class: "small muted" }, "Details from ", d.source.split("+").filter((x) => x !== "custom").map((x) => sourceLabels[x] || x).join(" and ")) : null,
     !g.tags && d.features ? chips(d.features) : null);
 
-  return h("div", {},
-    h("a", { class: "back", href: "#/library" }, "← Library"),
+  return h("div", { class: "page" },
+    ambient,
+    h("a", { class: "back", href: "#/library" }, icon("back"), "Library"),
     hero,
     h("div", { class: "game-layout" }, main, side));
 }
@@ -582,8 +813,312 @@ function sourceName(url) {
 }
 
 // ---------------------------------------------------------------------------
+// Media: the SteamGridDB and IGDB games a game takes its artwork and details
+// from, and the images chosen among what the sources offer.
+
+const mediaKinds = [
+  ["portrait", "Cover", "Library capsule, 600×900"],
+  ["portrait_clean", "Cover without logo", "600×900 cover with no title on it, for screens that draw the name themselves"],
+  ["hero", "Background", "Wide image behind the game page"],
+  ["logo", "Logo", "Transparent title shown over the background"],
+  ["header", "Banner", "Wide capsule, 460×215"],
+  ["icon", "Icon", "Square icon"],
+];
+// The order of the source groups and filter chips in the picker.
+const mediaSourceOrder = ["steamgriddb", "igdb", "provider"];
+// The picker's source filter, remembered for the browser session.
+const mediaFilterKey = "sunlight.media.source";
+function loadMediaFilter() {
+  try { return sessionStorage.getItem(mediaFilterKey) || "all"; } catch { return "all"; }
+}
+function saveMediaFilter(v) {
+  try { sessionStorage.setItem(mediaFilterKey, v); } catch { /* private mode: page only */ }
+}
+const mediaSources = {
+  steamgriddb: { label: "SteamGridDB", key: "steamgriddb_id", site: (id) => `https://www.steamgriddb.com/game/${id}`,
+    help: "Community artwork: covers, backgrounds, logos, banners and icons." },
+  igdb: { label: "IGDB", key: "igdb_id", site: null,
+    help: "Details (description, release, genres), the cover, artworks and screenshots." },
+};
+
+async function viewMedia(r) {
+  const [pid, id] = r.parts;
+  const enc = encodeURIComponent;
+  const base = `/v1/manage/games/${enc(pid)}/${enc(id)}/media`;
+  const gameHash = `#/game/${enc(pid)}/${enc(id)}`;
+  const p = providerOf(pid);
+  let data = await api("GET", base);
+
+  // What the user is choosing, saved by "Save".
+  const fromOverride = (o) => ({ steamgriddb_id: o.steamgriddb_id || 0, igdb_id: o.igdb_id || 0, artwork: { ...(o.artwork || {}) } });
+  let pick = fromOverride(data.override || {});
+  let saved = JSON.stringify(pick);
+  let kind = mediaKinds.some(([k]) => k === r.query.get("kind")) ? r.query.get("kind") : "portrait";
+  let loading = false;
+  let mediaFilter = loadMediaFilter(); // "all" or a candidate source
+  const search = {
+    steamgriddb: { q: data.game.name, results: null, busy: false, open: false },
+    igdb: { q: data.game.name, results: null, busy: false, open: false },
+  };
+
+  const root = h("div", { class: "page media-page" });
+  const dirty = () => JSON.stringify(pick) !== saved;
+
+  // display gives a URL the browser can show for an artwork value (local
+  // files from the provider have a thumb served by Sunlight).
+  const display = (k, v) => {
+    if (!v) return "";
+    const c = data.candidates.find((x) => x.kind === k && x.url === v) || data.candidates.find((x) => x.url === v);
+    if (c && c.thumb && c.source === "provider") return c.thumb;
+    return v.startsWith("/") && !v.startsWith("/v1/") ? "" : v;
+  };
+  const effective = (k) => pick.artwork[k] ? display(k, pick.artwork[k]) : data.automatic[k] || "";
+
+  const reload = async (preview) => {
+    loading = true; draw();
+    try {
+      const q = new URLSearchParams();
+      if (preview) { q.set("steamgriddb_id", pick.steamgriddb_id); q.set("igdb_id", pick.igdb_id); }
+      data = await api("GET", base + (preview ? `?${q}` : ""));
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      loading = false; draw();
+    }
+  };
+
+  const img = (src, cls, alt = "") => {
+    if (!src) return null;
+    const el = h("img", { src, alt, class: cls || null, loading: "lazy", referrerpolicy: "no-referrer" });
+    el.addEventListener("error", () => el.remove());
+    return el;
+  };
+
+  function previewPanel() {
+    const bg = effective("hero") || effective("header");
+    const logo = effective("logo");
+    return h("div", { class: "media-preview" },
+      bg ? img(bg, "bg") : h("div", { class: "bg-empty" }, icon("image")),
+      h("div", { class: "over" },
+        logo ? img(logo, "logo", data.game.name) : h("h1", {}, data.game.name),
+        h("div", { class: "row" }, effective("icon") ? img(effective("icon"), "app-icon") : null,
+          h("span", { class: "pill" }, p.name))),
+      (() => { const c = (kind === "portrait_clean" && effective("portrait_clean")) || effective("portrait"); return c ? img(c, "cover") : null; })());
+  }
+
+  function sourceCard(name) {
+    const src = mediaSources[name];
+    const st = data[name] || {};
+    const s = search[name];
+    const chosen = pick[src.key];
+    const auto = data.defaults[src.key];
+    const head = h("div", { class: "panel-head" },
+      h("h3", {}, icon(name === "igdb" ? "info" : "image"), src.label),
+      st.enabled ? h("span", { class: `chip static ${chosen ? "accent" : ""}` }, chosen ? "Chosen by you" : auto ? "Set by the provider" : "Automatic") : null);
+    if (!st.enabled) {
+      return h("div", { class: "panel stack source-card" }, head,
+        h("p", { class: "muted small" }, src.help),
+        h("p", { class: "small" }, name === "igdb" ? "Add your Twitch client id and secret in " : "Add your SteamGridDB API key in ",
+          h("a", { href: "#/settings" }, "Settings › Artwork and metadata"), " to use it."));
+    }
+    const g = st.game;
+    let match;
+    if (loading) {
+      match = h("div", { class: "match muted small" }, "Asking ", src.label, "…");
+    } else if (g) {
+      const meta = [g.year, (g.platforms || []).slice(0, 4).join(", ")].filter(Boolean).join(" · ");
+      match = h("div", { class: "match" },
+        g.cover ? img(g.cover, "thumb") : null,
+        h("div", { class: "grow" },
+          h("div", { class: "name" }, g.name, g.verified ? h("span", { class: "chip static ok tiny" }, "verified") : null),
+          h("div", { class: "muted small" }, meta ? `${meta} · ` : "", "id ", h("span", { class: "mono" }, String(g.id)))),
+        g.url || src.site ? h("a", { class: "btn small ghost icon-only", href: g.url || src.site(g.id), target: "_blank", rel: "noopener noreferrer", title: `Open on ${src.label}`, "aria-label": `Open on ${src.label}` }, icon("external")) : null);
+    } else {
+      match = h("div", { class: "match" }, h("div", { class: "grow small warn" }, icon("alert"), " ", st.error ? `Nothing found (${st.error}).` : "Nothing found."),);
+    }
+
+    const results = s.results ? (s.results.length ? h("div", { class: "results" }, s.results.map((x) => {
+      const meta = [x.year, (x.platforms || []).slice(0, 4).join(", ")].filter(Boolean).join(" · ");
+      const current = g && g.id === x.id;
+      return h("div", { class: `result ${current ? "on" : ""}`.trim() },
+        name === "igdb" ? (x.cover ? img(x.cover, "thumb") : h("span", { class: "thumb" })) : null,
+        h("div", { class: "grow" }, h("div", { class: "name" }, x.name, x.verified ? h("span", { class: "chip static ok tiny" }, "verified") : null),
+          h("div", { class: "muted small" }, meta ? `${meta} · ` : "", "id ", String(x.id))),
+        current ? h("span", { class: "chip static accent" }, icon("check"), "In use")
+          : h("button", { type: "button", class: "btn small", onclick: () => { pick[src.key] = x.id; s.open = false; reload(true); } }, "Use"));
+    })) : h("p", { class: "muted small" }, "No game found.")) : null;
+
+    const input = h("input", { type: "search", value: s.q, placeholder: "Game name, or its id", "aria-label": `Search ${src.label}`,
+      oninput: (e) => { s.q = e.target.value; } });
+    const doSearch = async (e) => {
+      e.preventDefault();
+      const q = s.q.trim();
+      if (!q) return;
+      if (/^\d+$/.test(q)) { pick[src.key] = Number(q); s.open = false; reload(true); return; }
+      s.busy = true; draw();
+      try {
+        const res = await api("GET", `/v1/manage/media/search?source=${name}&q=${enc(q)}`);
+        s.results = res.results || [];
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        s.busy = false; draw();
+        const again = root.querySelector(`[data-search=${name}] input`);
+        if (again) again.focus();
+      }
+    };
+    const form = s.open ? h("div", { class: "stack tight" },
+      h("form", { class: "row nowrap", "data-search": name, onsubmit: doSearch }, input,
+        h("button", { class: "btn", type: "submit", disabled: s.busy }, icon("search"), s.busy ? "Searching…" : "Search")),
+      results) : null;
+
+    return h("div", { class: "panel stack source-card" }, head,
+      h("p", { class: "muted small" }, src.help),
+      match,
+      h("div", { class: "row" },
+        h("button", { type: "button", class: `btn small ${s.open ? "ghost" : ""}`.trim(), onclick: () => { s.open = !s.open; draw(); if (s.open) { const i = root.querySelector(`[data-search=${name}] input`); if (i) { i.focus(); i.select(); } } } },
+          icon(s.open ? "x" : "search"), s.open ? "Close" : "Not the right game?"),
+        chosen ? h("button", { type: "button", class: "btn small ghost", onclick: () => { pick[src.key] = 0; reload(true); } }, icon("refresh"), "Back to automatic") : null),
+      form);
+  }
+
+  function artworkPanel() {
+    const counts = {};
+    for (const c of data.candidates) counts[c.kind] = (counts[c.kind] || 0) + 1;
+    const tabs = h("div", { class: "seg tabs media-tabs", role: "tablist" }, mediaKinds.map(([k, label]) =>
+      h("button", { type: "button", role: "tab", class: k === kind ? "on" : null, "aria-selected": String(k === kind),
+        onclick: () => { kind = k; draw(); } }, label, counts[k] ? h("span", { class: "n" }, String(counts[k])) : null,
+        pick.artwork[k] ? h("span", { class: "dot", title: "Chosen by you" }) : null)));
+    const [, label, help] = mediaKinds.find(([k]) => k === kind);
+    const chosen = pick.artwork[kind] || "";
+    const select = (v) => { if (v) pick.artwork[kind] = v; else delete pick.artwork[kind]; draw(); };
+    const tile = (src, on, caption, onclick, extra) => {
+      const t = h("button", { type: "button", class: `pick k-${kind} ${on ? "on" : ""}`.trim(), "aria-pressed": String(on), onclick },
+        h("div", { class: "img" }, src ? img(src) : h("span", { class: "muted small" }, "None")),
+        on ? h("span", { class: "tick" }, icon("check")) : null,
+        extra || null,
+        h("div", { class: "cap" }, caption));
+      const im = t.querySelector("img");
+      if (im && !extra) im.addEventListener("error", () => t.remove()); // dead image: drop the tile
+      return t;
+    };
+    const srcLabel = (name) => name === "provider" ? p.name : (mediaSources[name] || {}).label || name;
+    const candTile = (c) => tile(c.thumb || c.url, chosen === c.url,
+      [h("span", {}, c.width && c.height ? `${c.width}×${c.height}` : c.style || "image"), c.width && c.height && c.style ? h("span", {}, c.style) : null],
+      () => select(chosen === c.url ? "" : c.url));
+
+    // Candidates of this kind. A cover without logo can also be any regular
+    // cover (it may show the logo, so those are listed below, apart).
+    const list = data.candidates.filter((c) => c.kind === kind);
+    const others = kind === "portrait_clean"
+      ? data.candidates.filter((c) => c.kind === "portrait" && !list.some((x) => x.url === c.url)) : [];
+
+    // Source filter: only the sources that offered something for this game.
+    const offered = mediaSourceOrder.filter((n) => data.candidates.some((c) => c.source === n));
+    for (const c of data.candidates) if (!offered.includes(c.source)) offered.push(c.source);
+    const filter = offered.includes(mediaFilter) ? mediaFilter : "all";
+    const shown = (c) => filter === "all" || c.source === filter;
+    const filterBar = offered.length > 1 ? h("div", { class: "chips media-filter", role: "group", "aria-label": "Show images from" },
+      ["all", ...offered].map((n) => {
+        const all = list.concat(others);
+        const n0 = n === "all" ? all.length : all.filter((c) => c.source === n).length;
+        return h("button", { type: "button", class: `chip ${n === filter ? "on" : ""}`.trim(), "aria-pressed": String(n === filter),
+          onclick: () => { mediaFilter = n; saveMediaFilter(n); draw(); } },
+          n === "all" ? "All" : srcLabel(n), h("span", { class: "n" }, String(n0)));
+      })) : null;
+
+    // groups lays candidates out under one heading per source.
+    const groups = (cands) => offered.filter((n) => filter === "all" || n === filter).map((n) => {
+      const of = cands.filter((c) => c.source === n);
+      if (!of.length) return null;
+      return h("section", { class: "pick-group" },
+        h("h4", { class: `pick-group-head s-${n}` }, srcLabel(n), h("span", { class: "n" }, String(of.length))),
+        h("div", { class: `pick-grid g-${kind}` }, of.map(candTile)));
+    }).filter(Boolean);
+
+    const top = [tile(data.automatic[kind], !chosen, [h("span", { class: "src" }, "Automatic"), h("span", {}, data.automatic[kind] ? "best match" : "none found")],
+      () => select(""), h("span", { class: "auto-badge" }, icon("sparkles"), "Auto"))];
+    if (chosen && !list.some((c) => c.url === chosen) && !others.some((c) => c.url === chosen)) {
+      top.push(tile(display(kind, chosen), true, [h("span", { class: "src" }, "Your choice"), h("span", {}, "saved")], () => {}));
+    }
+
+    const urlInput = h("input", { type: "url", placeholder: "https://…/image.png", "aria-label": "Image URL" });
+    const sourcesOff = !data.steamgriddb.enabled && !data.igdb.enabled;
+    const visible = list.filter(shown).length;
+    let empty = null;
+    if (!loading && visible === 0) {
+      if (kind === "portrait_clean") {
+        empty = !data.steamgriddb.enabled ? "Only SteamGridDB offers covers without a logo: add its key in Settings."
+          : filter !== "all" && filter !== "steamgriddb" ? `Only SteamGridDB offers covers without a logo.`
+            : "SteamGridDB has no cover without logo for this game: clients use the background instead. You can still pick one of the covers below, or paste a URL.";
+      } else if (list.length === 0) {
+        empty = sourcesOff ? "Add a SteamGridDB key or IGDB credentials in Settings to get more images." : `No ${label.toLowerCase()} offered by the sources for this game.`;
+      } else {
+        empty = `No ${label.toLowerCase()} from ${srcLabel(filter)} for this game.`;
+      }
+    }
+    const autoHelp = kind === "portrait_clean"
+      ? ["Pick an image, or keep the automatic one (", data.steamgriddb.enabled ? "SteamGridDB only" : "none without a SteamGridDB key", ": other sources put the logo on their covers)."]
+      : ["Pick an image, or keep the automatic one (", data.steamgriddb.enabled ? "SteamGridDB first, then " : "", p.name, data.igdb.enabled ? ", then IGDB" : "", ")."];
+    const otherShown = others.filter(shown);
+    return h("div", { class: "panel stack" },
+      h("div", { class: "panel-head" }, h("h3", {}, icon("image"), "Artwork"), tabs),
+      h("p", { class: "muted small" }, help, ". ", ...autoHelp),
+      filterBar,
+      loading ? h("div", { class: "pick-grid" }, Array.from({ length: 6 }, () => h("div", { class: `pick k-${kind} skeleton` }, h("div", { class: "img" })))) :
+        h("div", { class: "stack" }, h("div", { class: `pick-grid g-${kind}` }, top), ...groups(list)),
+      empty ? h("p", { class: "muted small" }, empty) : null,
+      !loading && otherShown.length ? h("div", { class: "pick-others stack" },
+        h("div", { class: "pick-others-head" }, h("strong", {}, "Regular covers"), h("span", { class: "n" }, String(otherShown.length)),
+          h("span", { class: "muted small" }, "They may show the logo; pick one to use it as the cover without logo anyway.")),
+        ...groups(others)) : null,
+      h("form", { class: "row nowrap url-row", onsubmit: (e) => {
+        e.preventDefault();
+        const v = urlInput.value.trim();
+        if (!/^https:\/\//.test(v)) { toast("Use an https:// image URL", "error"); return; }
+        select(v);
+      } }, urlInput, h("button", { class: "btn", type: "submit" }, icon("link"), "Use this URL")));
+  }
+
+  function draw() {
+    const y = window.scrollY;
+    const save = h("button", { class: "btn primary", disabled: !dirty() || loading, onclick: async (e) => {
+      const res = await act(e.currentTarget, () => api("PUT", base, pick), "Artwork saved");
+      if (!res) return;
+      pick = fromOverride(res.override || {});
+      saved = JSON.stringify(pick);
+      reload(false);
+    } }, icon("check"), "Save");
+    const resetAll = h("button", { class: "btn ghost", title: "Forget every choice below (save to apply)", disabled: loading || JSON.stringify(pick) === JSON.stringify(fromOverride({})),
+      onclick: () => { pick = fromOverride({}); reload(true); } }, "Everything automatic");
+    clear(root).append(
+      data.automatic.hero ? h("div", { class: "ambient", "aria-hidden": "true" }, img(data.automatic.hero)) : "", // DOM append writes null as text
+      h("a", { class: "back", href: gameHash }, icon("back"), data.game.name),
+      h("div", { class: "page-head" },
+        h("div", {}, h("h1", {}, "Artwork and sources"),
+          h("div", { class: "sub" }, "Choose where ", data.game.name, " takes its images and details from. Every client of this PC sees the same choice.")),
+        h("div", { class: "actions" },
+          h("button", { class: "btn", disabled: loading, title: "Ask SteamGridDB and IGDB again, ignoring what Sunlight remembers",
+            onclick: async (e) => {
+              const res = await act(e.currentTarget, () => api("POST", `${base}/refresh`), "Artwork and details refreshed");
+              if (res) reload(dirty());
+            } }, icon("refresh"), "Refresh from sources"), resetAll)),
+      previewPanel(),
+      h("div", { class: "grid-2 section" }, sourceCard("steamgriddb"), sourceCard("igdb")),
+      h("div", { class: "section" }, artworkPanel()),
+      h("div", { class: "form-actions" }, save, h("a", { class: "btn", href: gameHash }, dirty() ? "Cancel" : "Back to the game"),
+        h("span", { class: "grow" }), dirty() ? h("span", { class: "muted small unsaved" }, "Unsaved changes") : null));
+    if (root.isConnected) window.scrollTo(0, y);
+  }
+
+  draw();
+  return root;
+}
+
+// ---------------------------------------------------------------------------
 // Game form: games added by hand, and overrides of scanned games
 
+const gameArtFields = ["portrait", "portrait_clean", "hero", "logo", "header"];
 const listValue = (v) => (v || []).join(", ");
 const parseList = (v) => v.split(",").map((x) => x.trim()).filter(Boolean);
 
@@ -615,15 +1150,19 @@ async function viewGameEdit(r) {
     description: h("textarea", { id: "f-description", rows: "4" }, entry.description || ""),
     steam_appid: h("input", { type: "number", id: "f-steam_appid", min: "1", value: entry.steam_appid || "" }),
     igdb_id: h("input", { type: "number", id: "f-igdb_id", min: "1", value: entry.igdb_id || "" }),
+    steamgriddb_id: h("input", { type: "number", id: "f-steamgriddb_id", min: "1", value: entry.steamgriddb_id || "" }),
     developers: text("developers", listValue(entry.developers), { placeholder: "found automatically when empty" }),
     publishers: text("publishers", listValue(entry.publishers), { placeholder: "found automatically when empty" }),
     release_date: text("release_date", entry.release_date, { placeholder: "2021-10-08" }),
     portrait: text("portrait", art.portrait, { class: "mono", placeholder: "https://... or /home/me/covers/game.png" }),
+    portrait_clean: text("portrait_clean", art.portrait_clean, { class: "mono" }),
     hero: text("hero", art.hero, { class: "mono" }),
     logo: text("logo", art.logo, { class: "mono" }),
     header: text("header", art.header, { class: "mono" }),
   };
-  const back = isNew ? "#/library" : `#/game/${enc(providerID)}/${enc(gameID)}`;
+  const toProvider = r.query.get("back") === "provider";
+  const back = toProvider ? `#/provider/${enc(providerID)}` : isNew ? "#/library" : `#/game/${enc(providerID)}/${enc(gameID)}`;
+  const mediaHash = isNew ? "" : `#/media/${enc(providerID)}/${enc(gameID)}`;
   const form = h("form", { class: "stack", onsubmit: async (e) => {
     e.preventDefault();
     const body = {
@@ -638,44 +1177,53 @@ async function viewGameEdit(r) {
       description: f.description.value.trim() || undefined,
       steam_appid: Number(f.steam_appid.value) || undefined,
       igdb_id: Number(f.igdb_id.value) || undefined,
+      steamgriddb_id: Number(f.steamgriddb_id.value) || undefined,
       developers: parseList(f.developers.value),
       publishers: parseList(f.publishers.value),
       release_date: f.release_date.value.trim() || undefined,
-      artwork: Object.fromEntries(["portrait", "hero", "logo", "header"].map((k) => [k, f[k].value.trim()]).filter(([, v]) => v)),
+      // Kinds without a field here (icon) are kept as they are.
+      artwork: Object.fromEntries(Object.entries({ ...art, ...Object.fromEntries(gameArtFields.map((k) => [k, f[k].value.trim()])) }).filter(([, v]) => v)),
     };
     if (entry.env) body.env = entry.env;
     for (const k of ["categories", "tags", "developers", "publishers"]) if (!body[k].length) delete body[k];
     const url = isNew ? `/v1/manage/providers/${enc(providerID)}/games` : `/v1/manage/providers/${enc(providerID)}/games/${enc(gameID)}`;
     const saved = await act(e.submitter, () => api(isNew ? "POST" : "PUT", url, body), `${body.name} saved`);
-    if (saved) location.hash = `#/game/${enc(providerID)}/${enc(saved.id || gameID)}`;
+    if (saved) { await reloadProviders(); location.hash = toProvider ? back : `#/game/${enc(providerID)}/${enc(saved.id || gameID)}`; }
   } },
   h("div", { class: "panel stack" },
-    h("h3", {}, "Game"),
+    h("h3", {}, icon("gamepad"), "Game"),
     field("Name", f.name),
     field("Command", f.command, scanned
       ? "Leave empty to keep the provider command."
       : ["Placeholders: ", h("span", { class: "mono" }, "{path} {dir} {stem} {width} {height} {fps} {hdr}"), ". Sunlight stops the game by stopping this process and its children."]),
-    h("label", { class: "row small" }, f.shell, h("span", {}, "Run through a shell (allows pipes, variables and ", h("span", { class: "mono" }, "&&"), ")")),
+    h("label", { class: "check small" }, f.shell, h("span", {}, "Run through a shell (allows pipes, variables and ", h("span", { class: "mono" }, "&&"), ")")),
     h("div", { class: "grid-2" }, field("Game file", f.path, "Optional: used by {path} and for local artwork."), field("Working directory", f.working_dir))),
   h("div", { class: "panel stack" },
-    h("h3", {}, "Labels"),
+    h("h3", {}, icon("library"), "Labels"),
     h("div", { class: "grid-2" }, field("Categories", f.categories, "Comma separated."), field("Tags", f.tags, "Comma separated.")),
     h("div", { class: "grid-2" }, field("Platform", f.platform, "Helps find the right game: switch, switch2, ps2, snes..."))),
   h("div", { class: "panel stack" },
-    h("h3", {}, "Details"),
+    h("h3", {}, icon("info"), "Details"),
     h("p", { class: "muted small" }, "Empty fields are completed automatically: from the Steam store when the name is a Steam game, and from IGDB for every platform once IGDB is set up in Settings. What you type here wins."),
     field("Description", f.description),
     h("div", { class: "grid-2" }, field("Developers", f.developers, "Comma separated."), field("Publishers", f.publishers, "Comma separated.")),
-    h("div", { class: "grid-2" }, field("Release date", f.release_date),
-      field("IGDB id", f.igdb_id, "When the wrong game (or none) is found: the id shown on its igdb.com page.")),
-    field("Steam app id", f.steam_appid, "When the game exists on Steam: exact artwork and store details."),
+    field("Release date", f.release_date)),
+  h("div", { class: "panel stack" },
+    h("div", { class: "panel-head" }, h("h3", {}, icon("image"), "Sources and artwork"),
+      mediaHash ? h("a", { class: "btn small", href: mediaHash, title: "Search SteamGridDB and IGDB, and pick the images among what they offer" }, icon("image"), "Choose visually") : null),
+    h("p", { class: "muted small" }, "When the wrong game (or none) is found. ",
+      mediaHash ? "The Artwork page searches them by name and shows their images; a choice made there wins over these fields." : "Once the game is added, its Artwork page searches them by name and shows their images."),
+    h("div", { class: "grid-2" },
+      field("SteamGridDB id", f.steamgriddb_id, "Artwork: the number in its steamgriddb.com/game/… URL."),
+      field("IGDB id", f.igdb_id, "Details: the id shown on its igdb.com page.")),
+    field("Steam app id", f.steam_appid, "When the game exists on Steam: store details, and artwork when no SteamGridDB id is set. Not the SteamGridDB id."),
     h("p", { class: "muted small" }, "Image URLs, or absolute paths of images on the PC. Empty fields are filled from SteamGridDB when a key is set."),
-    h("div", { class: "grid-2" }, field("Cover (portrait)", f.portrait), field("Background (hero)", f.hero), field("Logo", f.logo), field("Header", f.header))),
-  h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, isNew ? "Add game" : "Save"), h("a", { class: "btn", href: back }, "Cancel")));
-  return h("div", { class: "narrow" },
-    h("a", { class: "back", href: back }, isNew ? "← Library" : `← ${entry.name}`),
-    h("div", { class: "page-head" }, h("h1", {}, isNew ? "Add a game" : `Edit ${entry.name}`), h("span", { class: "muted" }, p.name)),
-    scanned ? h("p", { class: "muted small" }, `${entry.name} was found by a folder scan. The values set here override what the scan found; empty fields keep it.`) : null,
+    h("div", { class: "grid-2" }, field("Cover (portrait)", f.portrait), field("Cover without logo", f.portrait_clean, "Optional: the cover with no title on it."), field("Background (hero)", f.hero), field("Logo", f.logo), field("Header", f.header))),
+  h("div", { class: "form-actions" }, h("button", { class: "btn primary", type: "submit" }, icon("check"), isNew ? "Add game" : "Save"), h("a", { class: "btn", href: back }, "Cancel")));
+  return h("div", { class: "page narrow" },
+    h("a", { class: "back", href: back }, icon("back"), toProvider ? p.name : isNew ? "Library" : entry.name),
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, isNew ? "Add a game" : `Edit ${entry.name}`), h("div", { class: "sub" }, p.name))),
+    scanned ? h("p", { class: "lead" }, `${entry.name} was found by a folder scan. The values set here override what the scan found; empty fields keep it.`) : null,
     form);
 }
 
@@ -693,10 +1241,11 @@ async function viewProviders() {
     const d = v.definition;
     const e = v.effective && v.effective.id ? v.effective : d;
     return h("a", { class: "panel stack provider-card", href: `#/provider/${encodeURIComponent(d.id)}` },
-      h("div", { class: "row spread" }, h("h3", {}, d.name || d.id), h("span", { class: "muted small mono" }, d.id)),
+      h("div", { class: "card-title" }, h("span", { class: "provider-icon" }, icon(d.id === "custom" ? "edit" : (e.scan || []).length ? "folder" : "terminal")),
+        h("div", {}, h("h3", {}, d.name || d.id), h("div", { class: "small mono" }, d.id))),
       h("div", { class: "chips" },
+        h("span", { class: "chip static accent" }, `${v.games} game${v.games === 1 ? "" : "s"}`),
         d.type ? h("span", { class: "chip static" }, d.type) : h("span", { class: "chip static" }, d.id === "custom" ? "manual" : "custom"),
-        h("span", { class: "chip static" }, `${v.games} games`),
         v.saved ? null : h("span", { class: "chip static" }, d.id === "custom" ? "empty" : "detected, not saved"),
         d.disabled ? h("span", { class: "chip static" }, "disabled") : null),
       e.description ? h("div", { class: "small muted" }, e.description) : null,
@@ -704,92 +1253,275 @@ async function viewProviders() {
       v.error ? h("div", { class: "error small" }, v.error) : null,
       (v.warnings || []).map((w) => h("div", { class: "warn small" }, w)));
   };
-  return h("div", {},
+  return h("div", { class: "page" },
     h("div", { class: "page-head" }, h("h1", {}, "Providers"),
-      h("a", { class: "btn primary", href: "#/provider/new" }, "+ New provider")),
-    h("p", { class: "muted small" }, "A provider lists games and starts them: games added by hand, folders of ROMs scanned for an emulator, or anything started by a command. ",
+      h("a", { class: "btn primary", href: "#/provider/new" }, icon("plus"), "New provider")),
+    h("p", { class: "lead" }, "A provider lists games and starts them: games added by hand, folders of ROMs scanned for an emulator, or anything started by a command. ",
       "Definitions are JSON files in the data directory; an AI assistant can write them through MCP (Settings › AI assistants)."),
-    h("div", { class: "grid-2" }, r.definitions.map(card)),
-    builtin.length ? [h("h2", {}, "Built in"), h("div", { class: "grid-2" }, builtin.map((p) => h("div", { class: "panel stack" },
-      h("div", { class: "row spread" }, h("h3", {}, p.name), h("span", { class: "muted small mono" }, p.id)),
+    h("div", { class: "quick-add" },
+      r.definitions.some((v) => v.definition.id === "custom") ? h("a", { class: "panel quick", href: "#/edit/custom/new?back=provider" },
+        h("span", { class: "provider-icon" }, icon("plus")), h("div", {}, h("strong", {}, "Add a game by hand"), h("div", { class: "small muted" }, "A name and the command that starts it"))) : null,
+      h("a", { class: "panel quick", href: "#/provider/new" },
+        h("span", { class: "provider-icon" }, icon("folder")), h("div", {}, h("strong", {}, "Add an emulator"), h("div", { class: "small muted" }, "A program and its folders of game files"))),
+      (r.types || []).map((t) => h("a", { class: "panel quick", href: `#/provider/new?type=${encodeURIComponent(t.name)}`, title: t.description },
+        h("span", { class: "provider-icon" }, icon("sparkles")), h("div", {}, h("strong", {}, `Set up ${t.label || t.name}`), h("div", { class: "small muted" }, "Settings found automatically"))))),
+    h("h2", {}, "Configured", h("span", { class: "n" }, r.definitions.length)),
+    r.definitions.length ? h("div", { class: "grid-3" }, r.definitions.map(card)) : empty("providers", "No provider definition yet."),
+    builtin.length ? [h("h2", {}, "Built in"), h("div", { class: "grid-3" }, builtin.map((p) => h("div", { class: "panel stack" },
+      h("div", { class: "card-title" }, h("span", { class: "provider-icon" }, icon(p.id === "steam" ? "steam" : "gamepad")),
+        h("div", {}, h("h3", {}, p.name), h("div", { class: "small mono" }, p.id))),
       h("div", { class: "chips" }, Object.entries(p.capabilities || {}).filter(([, v]) => v).map(([k]) => h("span", { class: "chip static" }, k))))))] : null);
 }
 
-const providerTemplate = {
-  id: "my-emulator",
-  name: "My emulator",
-  executable: "/usr/bin/my-emulator",
-  command: "{exe} --fullscreen {path}",
-  scan: [{ path: "/mnt/roms/console", label: "Console", extensions: [".iso", ".chd"], clean_names: true }],
-};
+// ---------------------------------------------------------------------------
+// Provider settings form. The server describes the form (sections of typed
+// fields bound to definition keys); this renders any of them.
+
+const listText = (v) => (Array.isArray(v) ? v.join(", ") : v || "");
+const envText = (v) => Object.entries(v || {}).map(([k, x]) => `${k}=${x}`).join("\n");
+function parseEnv(text) {
+  const out = {};
+  for (const line of text.split("\n")) {
+    const i = line.indexOf("=");
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1);
+  }
+  return out;
+}
+const slugify = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32).replace(/-+$/, "");
+
+// formField renders one field bound to obj[fld.key]. eff holds the values
+// with the type defaults, shown as placeholders of empty fields.
+function formField(fld, obj, eff, opts = {}) {
+  const key = fld.key;
+  const set = (v) => { if (v === undefined || v === "" || (Array.isArray(v) && !v.length) || (v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length)) delete obj[key]; else obj[key] = v; opts.onChange && opts.onChange(key, v); };
+  const effVal = eff ? eff[key] : undefined;
+  const hint = (shown) => (effVal !== undefined && effVal !== "" && obj[key] === undefined ? `${shown(effVal)}` : fld.placeholder || "");
+  const mono = fld.kind === "path" || fld.kind === "command" || fld.kind === "env";
+  let input;
+  switch (fld.kind) {
+    case "bool": {
+      const cb = h("input", { type: "checkbox", checked: obj[key] === undefined ? (effVal !== undefined ? Boolean(effVal) : Boolean(fld.default)) : Boolean(obj[key]),
+        onchange: (e) => set(e.target.checked) });
+      return h("label", { class: `check field-bool${fld.wide ? " wide" : ""}` }, cb, h("span", {}, fld.label, fld.help ? h("small", { class: "muted" }, ` ${fld.help}`) : null));
+    }
+    case "select":
+      input = h("select", { onchange: (e) => set(e.target.value) },
+        (fld.options || []).map((o) => h("option", { value: o.value, selected: (obj[key] || "") === o.value }, o.label)));
+      break;
+    case "textarea":
+      input = h("textarea", { rows: "3", placeholder: hint(String), oninput: (e) => set(e.target.value.trim() ? e.target.value : "") }, obj[key] || "");
+      break;
+    case "env":
+      input = h("textarea", { rows: "3", class: "mono", placeholder: hint(envText) || fld.placeholder || "", spellcheck: "false",
+        oninput: (e) => set(parseEnv(e.target.value)) }, envText(obj[key]));
+      break;
+    case "list":
+      input = h("input", { type: "text", value: listText(obj[key]), placeholder: hint(listText),
+        oninput: (e) => set(parseList(e.target.value)) });
+      break;
+    default:
+      input = h("input", { type: "text", value: obj[key] || "", placeholder: hint(String), spellcheck: mono ? "false" : null,
+        required: fld.required && !(opts.saved && fld.read_only_saved), disabled: opts.saved && fld.read_only_saved,
+        oninput: (e) => set(e.target.value.trim()) });
+  }
+  if (mono) input.classList.add("mono");
+  if (opts.bind) opts.bind(key, input);
+  return h("label", { class: `field${fld.wide || fld.kind === "env" || fld.kind === "textarea" ? " wide" : ""}` },
+    h("span", {}, fld.label, fld.required ? h("em", { class: "req" }, " *") : null), input,
+    fld.help ? h("small", { class: "muted" }, fld.help) : null);
+}
+
+function sectionShell(sec, ...body) {
+  const head = [h("h3", {}, icon({ general: "info", launch: "play", scan: "folder", games: "gamepad", labels: "library" }[sec.id] || "settings"), sec.title)];
+  if (sec.collapsed) {
+    return h("details", { class: "panel form-section" }, h("summary", {}, head), h("div", { class: "stack" }, sec.help ? h("p", { class: "muted small" }, sec.help) : null, body));
+  }
+  return h("section", { class: "panel stack form-section" }, head, sec.help ? h("p", { class: "muted small" }, sec.help) : null, body);
+}
+
+// renderProviderForm renders form for def (edited in place). ctx: {view,
+// saved, providerID, effective, onTypeChange}.
+function renderProviderForm(form, def, ctx) {
+  const enc = encodeURIComponent;
+  const eff = ctx.effective || {};
+  return h("div", { class: "stack" }, form.sections.map((sec) => {
+    if (sec.kind === "fields") {
+      let idInput = null, idTouched = Boolean(def.id);
+      const onChange = (key, v) => {
+        if (key === "type" && ctx.onTypeChange) ctx.onTypeChange(v || "");
+        if (key === "id") idTouched = Boolean(v);
+        if (key === "name" && !ctx.saved && idInput && !idTouched) { const sl = slugify(v || ""); idInput.value = sl; if (sl) def.id = sl; else delete def.id; }
+      };
+      const bind = (key, input) => { if (key === "id") idInput = input; };
+      const fields = sec.fields.map((f) => formField(f, def, eff, { saved: ctx.saved, onChange, bind }));
+      return sectionShell(sec, h("div", { class: "form-grid" }, fields));
+    }
+    if (sec.kind === "scan") {
+      const box = h("div", { class: "stack" });
+      const draw = () => {
+        clear(box);
+        const roots = def.scan || [];
+        roots.forEach((root, i) => {
+          const effRoot = (eff.scan || [])[i] || {};
+          box.append(h("div", { class: "sub-panel stack" },
+            h("div", { class: "row spread" }, h("strong", { class: "small" }, root.label || root.path || `Folder ${i + 1}`),
+              h("button", { class: "btn small ghost danger", type: "button", onclick: () => { roots.splice(i, 1); if (!roots.length) delete def.scan; draw(); } }, icon("trash"), "Remove")),
+            h("div", { class: "form-grid" }, sec.item.map((f) => formField(f, root, effRoot, {})))));
+        });
+        if (!roots.length && (eff.scan || []).length) {
+          box.append(h("div", { class: "sub-panel stack tight" }, h("div", { class: "small muted" }, "Used while no folder is set here:"),
+            eff.scan.map((sr) => h("div", { class: "mono small" }, sr.label ? `${sr.label}: ${sr.path}` : sr.path))));
+        } else if (!roots.length) {
+          box.append(h("div", { class: "muted small" }, "No folder."));
+        }
+        box.append(h("div", {}, h("button", { class: "btn small", type: "button", onclick: () => { (def.scan = def.scan || []).push({ path: "" }); draw(); } }, icon("plus"), "Add a folder")));
+      };
+      draw();
+      return sectionShell(sec, box);
+    }
+    if (sec.kind === "games") {
+      const pid = ctx.providerID;
+      if (!ctx.saved && pid !== "custom") return sectionShell(sec, h("p", { class: "muted small" }, "Save the provider first, then add games here."));
+      const games = def.games || [];
+      const ids = (ctx.view && ctx.view.entry_ids) || [];
+      const add = h("a", { class: "btn primary small", href: `#/edit/${enc(pid)}/new?back=provider` }, icon("plus"), "Add a game");
+      const rows = games.map((g, i) => {
+        const gid = ids[i] || g.id || "";
+        return h("tr", {},
+          h("td", {}, h("strong", {}, g.name), g.platform || (g.categories || []).length ? h("div", { class: "small muted" }, [g.platform, ...(g.categories || [])].filter(Boolean).join(" · ")) : null),
+          h("td", { class: "small mono muted cmd-cell" }, g.command || g.path || h("span", { class: "muted" }, "provider command")),
+          h("td", { class: "actions-cell" }, h("div", { class: "row" },
+            h("a", { class: "btn small", href: `#/game/${enc(pid)}/${enc(gid)}`, title: "Open", "aria-label": `Open ${g.name}` }, icon("external")),
+            h("a", { class: "btn small", href: `#/edit/${enc(pid)}/${enc(gid)}?back=provider` }, icon("edit"), "Edit"),
+            h("button", { class: "btn small danger icon-only", type: "button", title: "Remove", "aria-label": `Remove ${g.name}`, onclick: async (e) => {
+              if (!window.confirm(`Remove ${g.name}?`)) return;
+              const ok = await act(e.currentTarget, () => api("DELETE", `/v1/manage/providers/${enc(pid)}/games/${enc(gid)}`).then(() => true), `${g.name} removed`);
+              if (ok) { await reloadProviders(); route(true); }
+            } }, icon("trash")))));
+      });
+      return sectionShell(sec,
+        h("div", { class: "row spread" }, h("span", { class: "small muted" }, games.length ? `${games.length} game${games.length === 1 ? "" : "s"} · saved as soon as you change them` : "Changes here are saved at once."), add),
+        rows.length ? (() => { const t = tableIn(["Game", "Command", ""], rows); t.classList.add("games-table"); return t; })() : empty("gamepad", "No game yet. ", h("a", { href: `#/edit/${enc(pid)}/new?back=provider` }, "Add the first one"), "."));
+    }
+    return null;
+  }));
+}
 
 async function viewProviderEdit(r) {
   const id = r.parts[0];
   const isNew = !id || id === "new";
+  const enc = encodeURIComponent;
   const [list, v] = await Promise.all([
     api("GET", "/v1/manage/providers"),
-    isNew ? null : api("GET", `/v1/manage/providers/${encodeURIComponent(id)}`),
+    isNew ? null : api("GET", `/v1/manage/providers/${enc(id)}`),
   ]);
-  const def = isNew ? providerTemplate : v.definition;
-  const editor = h("textarea", { class: "code mono", id: "provider-json", rows: "22", spellcheck: "false" }, JSON.stringify(def, null, 2));
+  const forms = list.forms || {};
+  let def = JSON.parse(JSON.stringify(isNew ? {} : v.definition));
+  if (isNew) {
+    const t = (list.types || []).find((x) => x.name === r.query.get("type"));
+    // A known program names itself and brings its command; a plain one
+    // starts with the usual "{exe} {path}".
+    if (t) { def.type = t.name; if (!(list.definitions || []).some((x) => x.definition.id === t.name)) { def.name = (t.label || t.name).replace(/\s*\(.*\)$/, ""); def.id = t.name; } }
+    else def.command = "{exe} {path}";
+  }
+  let effective = isNew ? {} : v.effective;
+  let form = isNew ? forms[def.type || ""] : v.form;
+  const manual = id === "custom";
+  const formBox = h("div", {});
   const out = h("div", { class: "stack" });
-  const parse = () => {
-    try { return JSON.parse(editor.value); } catch (e) { toast(`Invalid JSON: ${e.message}`, "error"); return null; }
+  const editor = h("textarea", { class: "code mono", id: "provider-json", rows: "24", spellcheck: "false" });
+  const jsonBox = h("div", { class: "stack hidden" }, h("p", { class: "muted small" }, "The definition as saved in the data directory. Everything the form edits, and more (hidden ids, per-folder labels)."), editor);
+  let tab = "form";
+
+  const drawForm = () => {
+    clear(formBox).append(form ? renderProviderForm(form, def, {
+      view: v, saved: !isNew, providerID: isNew ? def.id : id, effective,
+      onTypeChange: (t) => {
+        if (t) def.type = t; else delete def.type;
+        if (t && def.command === "{exe} {path}") delete def.command; // let the program's command apply
+        if (!t && !def.command) def.command = "{exe} {path}";
+        if (forms[t || ""]) { form = forms[t || ""]; effective = {}; drawForm(); runPreview(); }
+      },
+    }) : empty("alert", "This server sent no form: use the JSON tab."));
   };
+  // current returns the definition being edited, from the active tab.
+  const current = () => {
+    if (tab === "json") {
+      try { def = JSON.parse(editor.value); } catch (e) { toast(`Invalid JSON: ${e.message}`, "error"); return null; }
+    }
+    return def;
+  };
+  const tabs = h("div", { class: "seg tabs", role: "tablist" });
+  const setTab = (t) => {
+    if (t === tab) return;
+    if (t === "form") { if (!current()) return; drawForm(); } else { editor.value = JSON.stringify(def, null, 2); }
+    tab = t;
+    formBox.classList.toggle("hidden", t !== "form");
+    jsonBox.classList.toggle("hidden", t !== "json");
+    for (const b of tabs.children) b.classList.toggle("on", b.dataset.tab === t);
+  };
+  tabs.append(
+    h("button", { type: "button", class: "on", "data-tab": "form", onclick: () => setTab("form") }, icon("settings"), " Settings"),
+    h("button", { type: "button", "data-tab": "json", onclick: () => setTab("json") }, icon("terminal"), " JSON"));
+
   const showPreview = (res) => {
+    if (res.effective && tab === "form" && JSON.stringify(res.effective) !== JSON.stringify(effective)) {
+      effective = res.effective;
+      if (!formBox.contains(document.activeElement)) drawForm();
+    }
     clear(out).append(h("div", { class: "panel stack" },
-      h("div", { class: "row spread" }, h("h3", {}, "Preview"), h("span", { class: "muted small" }, `${res.games.length} games`)),
+      h("div", { class: "row spread" }, h("h3", {}, icon("search"), "Preview"), h("span", { class: "chip static accent" }, `${res.games.length} game${res.games.length === 1 ? "" : "s"}`)),
       (res.warnings || []).map((w) => h("div", { class: "warn small" }, w)),
-      res.games.length ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Game", "Labels", "Command"].map((t) => h("th", {}, t)))),
-        h("tbody", {}, res.games.slice(0, 200).map((g) => h("tr", {},
-          h("td", {}, h("strong", {}, g.name), h("div", { class: "small muted mono" }, g.id)),
-          h("td", { class: "small" }, [...(g.categories || []), ...(g.tags || [])].join(", ")),
-          h("td", { class: "small mono" }, res.commands && res.commands[g.id] ? res.commands[g.id].join(" ") : ""))))))
-        : h("div", { class: "empty" }, "No game found."),
-      res.effective && def.type ? h("details", {}, h("summary", { class: "small" }, "Definition with the defaults of the type"),
-        h("pre", { class: "mono small code" }, JSON.stringify(res.effective, null, 2))) : null));
+      res.games.length ? h("div", { class: "preview-list" }, res.games.slice(0, 100).map((g) => h("div", { class: "preview-item" },
+        h("strong", {}, g.name),
+        [...(g.categories || []), ...(g.tags || [])].length ? h("div", { class: "small muted" }, [...(g.categories || []), ...(g.tags || [])].join(", ")) : null,
+        res.commands && res.commands[g.id] ? h("div", { class: "small mono muted" }, res.commands[g.id].join(" ")) : null)))
+        : empty("search", "No game found with these settings.")));
   };
-  const preview = h("button", { class: "btn", type: "button", onclick: async (e) => {
-    const d = parse(); if (!d) return;
-    const res = await act(e.currentTarget, () => api("POST", "/v1/manage/providers/preview", d));
+  const runPreview = async (btn) => {
+    const d = current(); if (!d) return;
+    // A new definition may have no id yet: preview it under a stand-in one.
+    const res = await act(btn, () => api("POST", "/v1/manage/providers/preview", d.id ? d : { ...d, id: "new-provider" }));
     if (res) showPreview(res);
-  } }, "Preview");
+  };
+  const preview = h("button", { class: "btn", type: "button", onclick: (e) => runPreview(e.currentTarget) }, icon("refresh"), "Preview");
   const save = h("button", { class: "btn primary", type: "button", onclick: async (e) => {
-    const d = parse(); if (!d) return;
-    if (!d.id) { toast("The definition needs an id", "error"); return; }
-    const saved = await act(e.currentTarget, () => api("PUT", `/v1/manage/providers/${encodeURIComponent(d.id)}`, d), `${d.name || d.id} saved`);
+    const d = current(); if (!d) return;
+    if (!d.id) { toast("Give the provider a name and an id", "error"); return; }
+    for (const root of d.scan || []) if (!root.path) { toast("Every folder needs a path", "error"); return; }
+    const saved = await act(e.currentTarget, () => api("PUT", `/v1/manage/providers/${enc(d.id)}`, d), `${d.name || d.id} saved`);
     if (saved) {
       await reloadProviders();
       if (saved.error) toast(saved.error, "error");
-      if (isNew || d.id !== id) location.hash = `#/provider/${encodeURIComponent(d.id)}`; else route(true);
+      if (isNew || d.id !== id) location.hash = `#/provider/${enc(d.id)}`; else route(true);
     }
-  } }, "Save");
+  } }, icon("check"), isNew ? "Create" : "Save");
   const del = !isNew && v.saved ? h("button", { class: "btn danger", type: "button", onclick: async (e) => {
-    const msg = id === "custom" ? "Remove all the games added by hand?" : `Delete the provider ${def.name || id}? Its games leave the library; files on disk are not touched.`;
+    const msg = manual ? "Remove all the games added by hand?" : `Delete the provider ${def.name || id}? Its games leave the library; files on disk are not touched.`;
     if (!window.confirm(msg)) return;
-    const ok = await act(e.currentTarget, () => api("DELETE", `/v1/manage/providers/${encodeURIComponent(id)}`).then(() => true), "Provider deleted");
+    const ok = await act(e.currentTarget, () => api("DELETE", `/v1/manage/providers/${enc(id)}`).then(() => true), "Provider deleted");
     if (ok) { await reloadProviders(); location.hash = "#/providers"; }
-  } }, "Delete") : null;
-  const types = (list.types || []).map((t) => h("li", {}, h("span", { class: "mono" }, `"type": "${t.name}"`), ` — ${t.description}`));
-  if (!isNew) setTimeout(() => preview.click(), 0);
-  return h("div", {},
-    h("a", { class: "back", href: "#/providers" }, "← Providers"),
-    h("div", { class: "page-head" }, h("h1", {}, isNew ? "New provider" : def.name || id),
-      !isNew ? h("span", { class: "muted" }, `${v.games} games${v.saved ? "" : " · not saved yet"}`) : null),
+  } }, icon("trash"), manual ? "Remove all" : "Delete") : null;
+
+  drawForm();
+  if (!manual && (!isNew || def.type)) setTimeout(() => runPreview(), 0);
+  const title = isNew ? "New provider" : def.name || (manual ? "Custom games" : id);
+  return h("div", { class: "page" },
+    h("a", { class: "back", href: "#/providers" }, icon("back"), "Providers"),
+    h("div", { class: "page-head" },
+      h("div", {}, h("h1", {}, title),
+        !isNew ? h("div", { class: "sub" }, `${v.games} game${v.games === 1 ? "" : "s"}${v.saved ? "" : manual ? "" : " · detected, not saved yet"}`) : h("div", { class: "sub" }, "An emulator or launcher, its game folders and the games you add by hand.")),
+      tabs),
     v && v.error ? h("div", { class: "panel error" }, v.error) : null,
-    h("div", { class: "game-layout" },
-      h("div", { class: "stack" }, editor, h("div", { class: "row" }, preview, save, del), out),
-      h("div", { class: "stack small" },
-        h("div", { class: "panel stack" }, h("h3", {}, "Format"),
-          h("p", {}, h("span", { class: "mono" }, "command"), " starts a game. Placeholders: ",
-            h("span", { class: "mono" }, "{exe} {path} {file} {stem} {dir} {name} {id} {platform}"), " and the stream values ",
-            h("span", { class: "mono" }, "{width} {height} {fps} {hdr} {resolution}"), "."),
-          h("p", {}, h("span", { class: "mono" }, "scan"), " lists folders: ", h("span", { class: "mono" }, "path, label, extensions, recursive, exclude, clean_names, skip_updates, categories, tags"), "."),
-          h("p", {}, h("span", { class: "mono" }, "games"), " lists games by hand; an entry with the id of a scanned game overrides it. ",
-            h("span", { class: "mono" }, "hidden"), " lists ids not shown."),
-          h("p", {}, h("span", { class: "mono" }, "shell: true"), " runs commands with sh -c (cmd /C on Windows)."),
-          types.length ? [h("p", {}, "Types with built-in defaults (executable, folders, playtime):"), h("ul", {}, types)] : null,
-          h("p", { class: "muted" }, "The full reference is the provider_format tool of the MCP server.")))));
+    h("div", { class: manual ? "narrow" : "game-layout" },
+      h("div", { class: "stack" }, formBox, jsonBox,
+        h("div", { class: "form-actions" }, save, manual ? null : preview, h("span", { class: "grow" }), del)),
+      manual ? null : h("div", { class: "stack side" }, out,
+        h("details", { class: "panel format small" }, h("summary", {}, "Command placeholders"),
+          h("p", {}, h("span", { class: "mono" }, "{exe}"), " the program, ", h("span", { class: "mono" }, "{path}"), " the game file, ",
+            h("span", { class: "mono" }, "{file} {stem} {dir}"), " parts of it, ", h("span", { class: "mono" }, "{name} {id} {platform}"),
+            ", and from the Sunshine stream ", h("span", { class: "mono" }, "{width} {height} {fps} {hdr} {resolution}"), ".")))));
 }
 
 // ---------------------------------------------------------------------------
@@ -800,32 +1532,55 @@ async function viewActivity() {
   state.sessions = sess.sessions;
   state.downloads = dls.downloads;
   updateCounts();
-  const sessionRows = sess.sessions.map((s) => h("tr", {},
-    h("td", {}, h("a", { href: `#/game/${encodeURIComponent(s.provider)}/${encodeURIComponent(s.game_id)}` }, s.name)),
-    h("td", {}, h("span", { class: `status-dot ${s.state === "running" ? "on" : s.state === "orphaned" ? "off" : ""}` }), s.state),
-    h("td", { class: "small" }, s.stream && s.stream.width ? `${s.stream.width}×${s.stream.height} @ ${s.stream.fps} fps${s.stream.hdr ? " · HDR" : ""}` : "—"),
-    h("td", { class: "small muted" }, ago(s.started_at)),
-    h("td", {}, h("button", { class: "btn small danger", onclick: (e) => act(e.currentTarget,
-      () => api("POST", `/v1/games/${encodeURIComponent(s.provider)}/${encodeURIComponent(s.game_id)}/stop`), `Stopping ${s.name}`) }, "Stop"))));
-  const dlRows = dls.downloads.map((d) => h("tr", {},
-    h("td", {}, h("a", { href: `#/game/${encodeURIComponent(d.provider)}/${encodeURIComponent(d.id)}` }, d.name),
-      d.hint ? h("div", { class: "small muted" }, d.hint) : null),
-    h("td", {}, stateLabels[d.state] || d.state),
-    h("td", { class: "small" }, (() => { const b = bar(d.progress.percent); b.setAttribute("data-progress", `${d.provider}/${d.id}`); b.style.minWidth = "160px"; return b; })(),
-      h("div", { class: "muted" }, `${bytes(d.progress.bytes_downloaded)} / ${bytes(d.progress.bytes_total)}`)),
-    h("td", { class: "small" }, d.progress.speed_bps ? `${bytes(d.progress.speed_bps)}/s` : "—"),
-    h("td", { class: "small" }, d.progress.eta_seconds ? duration(d.progress.eta_seconds) : "—")));
-  return h("div", {},
-    h("div", { class: "page-head" }, h("h1", {}, "Activity")),
-    h("h2", {}, "Running games"),
-    sess.pending ? h("div", { class: "panel row spread" },
-      h("span", {}, h("strong", {}, sess.pending.name), " is waiting for Sunshine: start the Sunlight app in Moonshine or Moonlight."),
-      h("span", { class: "muted small" }, `until ${new Date(sess.pending.expires_at).toLocaleTimeString()}`)) : null,
-    sessionRows.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Game", "State", "Stream", "Started", ""].map((t) => h("th", {}, t)))), h("tbody", {}, sessionRows))
-      : h("div", { class: "empty" }, "No game running. Games start through Sunshine (sunlight launch)."),
-    h("h2", {}, "Downloads"),
-    dlRows.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Game", "State", "Progress", "Speed", "Remaining"].map((t) => h("th", {}, t)))), h("tbody", {}, dlRows))
-      : h("div", { class: "empty" }, "No download."));
+  const enc = encodeURIComponent;
+  // Artwork for the cards: one lookup per running game or download (few).
+  const refs = [...sess.sessions.map((s) => [s.provider, s.game_id]), ...dls.downloads.map((d) => [d.provider, d.id])];
+  const art = {};
+  await Promise.all(refs.map(([pv, id]) => api("GET", `/v1/games/${enc(pv)}/${enc(id)}`)
+    .then((g) => { art[`${pv}/${id}`] = g.artwork && (g.artwork.header || g.artwork.hero); }).catch(() => {})));
+  const thumb = (key) => {
+    const t = h("div", { class: "thumb" });
+    if (art[key]) {
+      const img = h("img", { src: art[key], alt: "", referrerpolicy: "no-referrer" });
+      img.addEventListener("error", () => img.remove());
+      t.append(img);
+    }
+    return t;
+  };
+
+  const sessionCards = sess.sessions.map((s) => h("div", { class: "panel session-card" },
+    thumb(`${s.provider}/${s.game_id}`),
+    h("div", { class: "info stack tight" },
+      h("a", { href: `#/game/${enc(s.provider)}/${enc(s.game_id)}` }, s.name),
+      h("div", { class: "row small muted" },
+        h("span", { class: "row" }, h("span", { class: `status-dot ${s.state === "running" ? "on" : s.state === "orphaned" ? "off" : "wait"}` }), s.state),
+        s.stream && s.stream.width ? h("span", {}, `${s.stream.width}×${s.stream.height} @ ${s.stream.fps} fps${s.stream.hdr ? " · HDR" : ""}`) : null,
+        h("span", {}, `started ${ago(s.started_at)}`))),
+    h("button", { class: "btn danger", onclick: (e) => act(e.currentTarget,
+      () => api("POST", `/v1/games/${enc(s.provider)}/${enc(s.game_id)}/stop`), `Stopping ${s.name}`) }, icon("stop", "fill"), "Stop")));
+
+  const dlCards = dls.downloads.map((d) => h("div", { class: "panel session-card" },
+    thumb(`${d.provider}/${d.id}`),
+    h("div", { class: "info stack tight" },
+      h("div", { class: "row spread" },
+        h("a", { href: `#/game/${enc(d.provider)}/${enc(d.id)}` }, d.name),
+        h("span", { class: `chip static${d.state === "downloading" ? " accent" : ""}` }, icon(d.state === "paused" ? "pause" : "download"), stateLabels[d.state] || d.state)),
+      (() => { const b = bar(d.progress.percent); b.setAttribute("data-progress", `${d.provider}/${d.id}`); return b; })(),
+      h("div", { class: "row spread small muted" },
+        h("span", {}, `${bytes(d.progress.bytes_downloaded)} / ${bytes(d.progress.bytes_total)}`),
+        h("span", {}, [d.progress.speed_bps ? `${bytes(d.progress.speed_bps)}/s` : null, d.progress.eta_seconds ? `${duration(d.progress.eta_seconds)} left` : null].filter(Boolean).join(" · "))),
+      d.hint ? h("div", { class: "small muted" }, d.hint) : null)));
+
+  return h("div", { class: "page" },
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Activity"), h("div", { class: "sub" }, "Running games and downloads, updated live."))),
+    h("h2", {}, "Running", h("span", { class: "n" }, sess.sessions.length)),
+    sess.pending ? h("div", { class: "panel pending-banner" }, icon("clock"),
+      h("div", {}, h("strong", {}, sess.pending.name), " is waiting for Sunshine: start the Sunlight app in Moonshine or Moonlight.",
+        h("div", { class: "muted small" }, `until ${new Date(sess.pending.expires_at).toLocaleTimeString()}`))) : null,
+    sessionCards.length ? h("div", { class: "stack" }, sessionCards)
+      : empty("gamepad", "No game running. Games start through Sunshine (", h("span", { class: "mono" }, "sunlight launch"), ")."),
+    h("h2", {}, "Downloads", h("span", { class: "n" }, dls.downloads.length)),
+    dlCards.length ? h("div", { class: "stack" }, dlCards) : empty("download", "No download."));
 }
 
 // ---------------------------------------------------------------------------
@@ -847,27 +1602,27 @@ async function viewDevices() {
       h("td", {}, h("strong", {}, p.name)),
       h("td", { class: "small mono" }, p.addr),
       h("td", { class: "small muted" }, ago(p.created_at)),
-      h("td", {}, h("div", { class: "row" }, pin, approve,
+      h("td", { class: "actions-cell" }, h("div", { class: "row" }, pin, approve,
         h("button", { class: "btn small danger", onclick: (e) => act(e.currentTarget, async () => { await api("POST", `/v1/manage/pairings/${encodeURIComponent(p.id)}/deny`); route(true); }, "Request denied") }, "Deny"))));
   });
   const clientRows = clients.clients.map((c) => h("tr", {},
-    h("td", {}, h("strong", {}, c.name)),
+    h("td", {}, h("div", { class: "card-title" }, h("span", { class: "provider-icon" }, icon("devices")), h("strong", {}, c.name))),
     h("td", { class: "small mono" }, c.addr || ""),
     h("td", { class: "small muted" }, new Date(c.created_at).toLocaleDateString()),
     h("td", { class: "small muted" }, c.last_seen ? ago(c.last_seen) : "never"),
-    h("td", {}, h("button", { class: "btn small danger", onclick: (e) => {
+    h("td", { class: "actions-cell" }, h("button", { class: "btn small danger", onclick: (e) => {
       if (!window.confirm(`Revoke ${c.name}? It will have to pair again.`)) return;
       act(e.currentTarget, async () => { await api("DELETE", `/v1/manage/clients/${encodeURIComponent(c.id)}`); route(true); }, `${c.name} revoked`);
     } }, "Revoke"))));
-  return h("div", {},
-    h("div", { class: "page-head" }, h("h1", {}, "Devices")),
-    h("h2", {}, "Pairing requests"),
-    h("p", { class: "muted small" }, "Moonshine shows a PIN when it asks to pair. Type it here to approve the device."),
-    pendingRows.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Device", "Address", "Asked", ""].map((t) => h("th", {}, t)))), h("tbody", {}, pendingRows))
-      : h("div", { class: "empty" }, "No pending request."),
-    h("h2", {}, "Paired devices"),
-    clientRows.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Device", "Address", "Paired", "Last seen", ""].map((t) => h("th", {}, t)))), h("tbody", {}, clientRows))
-      : h("div", { class: "empty" }, "No paired device."));
+  return h("div", { class: "page" },
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Devices"), h("div", { class: "sub" }, "The Moonshine apps allowed to browse and start games."))),
+    h("h2", {}, "Pairing requests", h("span", { class: "n" }, pending.length)),
+    pendingRows.length ? [h("p", { class: "lead" }, "Moonshine shows a PIN when it asks to pair. Type it here to approve the device."),
+      tableIn(["Device", "Address", "Asked", ""], pendingRows)]
+      : empty("lock", "No pending request. Moonshine shows a PIN when it asks to pair; approve it here."),
+    h("h2", {}, "Paired devices", h("span", { class: "n" }, clients.clients.length)),
+    clientRows.length ? tableIn(["Device", "Address", "Paired", "Last seen", ""], clientRows)
+      : empty("devices", "No paired device."));
 }
 
 // ---------------------------------------------------------------------------
@@ -878,29 +1633,33 @@ async function viewSystem() {
   const libs = sys.libraries.map((l) => {
     const used = l.total_bytes ? 100 * (1 - l.free_bytes / l.total_bytes) : 0;
     return h("div", { class: "panel stack" },
-      h("div", { class: "row spread" }, h("strong", { class: "mono" }, l.path), h("span", { class: "muted small" }, `${providerOf(l.provider).name} · ${l.games} games`)),
+      h("div", { class: "card-title" }, h("span", { class: "provider-icon" }, icon("disk")),
+        h("div", {}, h("div", { class: "mono", title: l.path }, l.path), h("div", { class: "muted small" }, `${providerOf(l.provider).name} · ${l.games} games`))),
       l.error ? h("div", { class: "error small" }, l.error) : [
         bar(used, `progress disk${used > 92 ? " full" : ""}`),
-        h("div", { class: "muted small" }, `${bytes(l.free_bytes)} free of ${bytes(l.total_bytes)}`)]);
+        h("div", { class: "row spread muted small" }, h("span", {}, `${bytes(l.free_bytes)} free`), h("span", {}, `${used.toFixed(0)}% of ${bytes(l.total_bytes)} used`))]);
   });
   const providers = state.providers.map((p) => {
     const caps = Object.entries(p.capabilities || {}).filter(([, v]) => v).map(([k]) => k);
     const status = sys.providers[p.id];
     return h("div", { class: "panel stack" },
-      h("div", { class: "row spread" }, h("h3", {}, p.name), h("span", { class: "muted small mono" }, p.id)),
+      h("div", { class: "card-title" }, h("span", { class: "provider-icon" }, icon(p.id === "steam" ? "steam" : "gamepad")),
+        h("div", {}, h("h3", {}, p.name), h("div", { class: "small mono" }, p.id))),
       h("div", { class: "chips" }, caps.map((c) => h("span", { class: "chip static" }, c))),
       status && typeof status === "object" ? h("dl", { class: "kv small" }, Object.entries(status).map(([k, v]) =>
         [h("dt", {}, k.replace(/_/g, " ")), h("dd", {}, typeof v === "object" ? JSON.stringify(v) : String(v))])) : null);
   });
-  return h("div", {},
-    h("div", { class: "page-head" }, h("h1", {}, "System")),
-    h("div", { class: "panel" }, h("dl", { class: "kv" },
-      [["Name", sys.name], ["Version", `${sys.version} (API ${sys.api_version})`], ["Platform", sys.platform],
-        ["Host", sys.hostname], ["Uptime", duration(sys.uptime_seconds)], ["Server id", sys.id]]
-        .map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]),
-      info.fingerprint ? [h("dt", {}, "Certificate"), h("dd", { class: "mono" }, info.fingerprint)] : null)),
-    h("h2", {}, "Providers"), h("div", { class: "grid-2" }, providers),
-    h("h2", {}, "Libraries"), libs.length ? h("div", { class: "grid-2" }, libs) : h("div", { class: "empty" }, "No library."));
+  const stat = (k, v, cls) => h("div", { class: "stat" }, h("span", { class: "k" }, k), h("span", { class: `v ${cls || ""}`.trim() }, v));
+  return h("div", { class: "page" },
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "System"), h("div", { class: "sub" }, `${sys.name} · up ${duration(sys.uptime_seconds)}`))),
+    h("div", { class: "panel stack" },
+      h("div", { class: "stats" },
+        stat("Name", sys.name), stat("Version", sys.version), stat("API", String(sys.api_version)),
+        stat("Platform", sys.platform), stat("Host", sys.hostname), stat("Uptime", duration(sys.uptime_seconds))),
+      h("dl", { class: "kv small" }, h("dt", {}, "Server id"), h("dd", { class: "mono" }, sys.id),
+        info.fingerprint ? [h("dt", {}, "Certificate"), h("dd", { class: "mono" }, info.fingerprint)] : null)),
+    h("h2", {}, "Providers", h("span", { class: "n" }, state.providers.length)), h("div", { class: "grid-2" }, providers),
+    h("h2", {}, "Libraries", h("span", { class: "n" }, libs.length)), libs.length ? h("div", { class: "grid-2" }, libs) : empty("disk", "No library."));
 }
 
 // ---------------------------------------------------------------------------
@@ -916,10 +1675,10 @@ async function viewLogs() {
   auto.addEventListener("change", () => { localStorage.setItem("logs-auto", auto.checked ? "1" : "0"); if (auto.checked) route(true); });
   if (auto.checked) logsTimer = setTimeout(() => { if (state.route && state.route.name === "logs") route(true); }, 3000);
   requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
-  return h("div", {},
-    h("div", { class: "page-head" }, h("h1", {}, "Logs"),
-      h("label", { class: "row small muted" }, auto, "Refresh automatically")),
-    r.lines.length ? box : h("div", { class: "empty" }, "No log line yet."));
+  return h("div", { class: "page" },
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Logs"), h("div", { class: "sub" }, `Last ${r.lines.length} lines`)),
+      h("label", { class: "check small muted" }, auto, "Refresh automatically")),
+    r.lines.length ? box : empty("terminal", "No log line yet."));
 }
 
 // ---------------------------------------------------------------------------
@@ -936,19 +1695,19 @@ async function viewSettings() {
     if (next.value !== again.value) { toast("The new passwords differ", "error"); return; }
     const ok = await act(e.submitter, () => api("POST", "/v1/web/password", { current: current.value, new: next.value }).then(() => true));
     if (ok) showLogin("Password changed. Log in with the new one.");
-  } }, h("h3", {}, "Web password"), current, next, again, h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Change password")));
-  return h("div", {},
+  } }, h("h3", {}, icon("lock"), "Web password"), current, next, again, h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Change password")));
+  return h("div", { class: "page" },
     h("div", { class: "page-head" }, h("h1", {}, "Settings")),
-    h("div", { class: "grid-2" },
+    h("div", { class: "settings-grid" },
       h("div", { class: "panel stack" },
-        h("h3", {}, "Configuration"),
+        h("h3", {}, icon("settings"), "Configuration"),
         h("p", { class: "muted small" }, "Set with flags or SUNLIGHT_* environment variables; restart Sunlight to change them."),
-        h("dl", { class: "kv small" }, Object.keys(settings).sort().map((k) => {
+        h("dl", { class: "kv small lines" }, Object.keys(settings).sort().map((k) => {
           const v = settings[k];
-          return [h("dt", {}, k), h("dd", { class: "mono" }, v === "" ? "—" : v === false ? "no" : v === true ? "yes" : String(v))];
+          return [h("dt", { class: "mono" }, k), h("dd", { class: v === "" || v === false ? "mono muted" : "mono" }, v === "" ? "—" : v === false ? "no" : v === true ? "yes" : String(v))];
         }))),
       h("div", { class: "stack" }, form,
-        h("div", { class: "panel stack" }, h("h3", {}, "This browser"),
+        h("div", { class: "panel stack" }, h("h3", {}, icon("globe"), "This browser"),
           h("dl", { class: "kv small" }, [["Address", state.session.addr], ["Logged in", new Date(state.session.created_at).toLocaleString()]]
             .map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))))),
     await servicesPanel(),
@@ -963,7 +1722,7 @@ async function servicesPanel() {
     throw e;
   }
   const status = (fld) => fld.set
-    ? h("span", { class: "chip static ok" }, fld.source === "flag" ? `set by the server configuration (${fld.hint})` : `set (${fld.hint})`)
+    ? h("span", { class: "chip static ok" }, icon("check"), fld.source === "flag" ? `set by the server configuration (${fld.hint})` : `set (${fld.hint})`)
     : h("span", { class: "chip static" }, "not set");
   const fixed = (fld) => fld.source === "flag";
   const secret = (id, fld, placeholder) => h("input", { type: "password", id, autocomplete: "off", placeholder: fld.set ? "Leave empty to keep the current one" : placeholder, disabled: fixed(fld) });
@@ -978,12 +1737,12 @@ async function servicesPanel() {
   const remove = (what, patch) => h("button", { class: "btn small danger", type: "button", onclick: (e) => {
     if (window.confirm(`Remove the ${what} credentials?`)) save(e.currentTarget, patch, what);
   } }, "Remove");
-  return h("div", { class: "panel stack services" },
-    h("h3", {}, "Artwork and metadata"),
+  return h("div", { class: "panel stack services section" },
+    h("h3", {}, icon("sparkles"), "Artwork and metadata"),
     h("p", { class: "small muted" }, "Games that do not come from Steam (games added by hand, emulators) get their covers from SteamGridDB, and their description, developers, publishers, release date, genres and screenshots from IGDB. ",
       "Without IGDB, Sunlight still uses the Steam store for games whose name is a Steam game. Keys are checked before they are saved, and kept on the PC only."),
     h("div", { class: "grid-2" },
-      h("form", { class: "stack", onsubmit: (e) => {
+      h("form", { class: "stack sub-panel", onsubmit: (e) => {
         e.preventDefault();
         if (!sgdb.value.trim()) { toast("Paste the SteamGridDB API key", "error"); return; }
         save(e.submitter, { steamgriddb_api_key: sgdb.value.trim() }, "SteamGridDB key");
@@ -994,7 +1753,7 @@ async function servicesPanel() {
       fixed(st.steamgriddb_api_key) ? h("p", { class: "small muted" }, "Set with --steamgriddb-api-key or SUNLIGHT_STEAMGRIDDB_API_KEY: change it there.") : [
         sgdb, h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Save"),
           st.steamgriddb_api_key.set ? remove("SteamGridDB", { steamgriddb_api_key: "" }) : null)]),
-      h("form", { class: "stack", onsubmit: (e) => {
+      h("form", { class: "stack sub-panel", onsubmit: (e) => {
         e.preventDefault();
         const patch = {};
         if (!fixed(st.igdb_client_id)) patch.igdb_client_id = igdbID.value.trim();
@@ -1024,7 +1783,7 @@ async function mcpPanel() {
   const shown = h("div", { class: "stack" });
   const snippet = (title, code) => h("div", { class: "stack" }, h("div", { class: "small" }, title),
     h("div", { class: "row snippet" }, h("pre", { class: "mono small code" }, code),
-      h("button", { class: "btn small", type: "button", onclick: () => navigator.clipboard.writeText(code).then(() => toast("Copied", "ok"), () => toast("Copy failed", "error")) }, "Copy")));
+      h("button", { class: "btn small", type: "button", onclick: () => navigator.clipboard.writeText(code).then(() => toast("Copied", "ok"), () => toast("Copy failed", "error")) }, icon("copy"), "Copy")));
   const name = h("input", { type: "text", placeholder: "Name (e.g. Claude on my laptop)", maxlength: "60" });
   const create = h("form", { class: "row", onsubmit: async (e) => {
     e.preventDefault();
@@ -1047,20 +1806,20 @@ async function mcpPanel() {
           snippet("Clients that accept this certificate:", `URL: https://${host}/mcp\nHeader: ${auth}`)))));
     name.value = "";
     rows.replaceWith(rows = tokenTable((await api("GET", "/v1/manage/mcp-tokens")).tokens));
-  } }, name, h("button", { class: "btn primary", type: "submit" }, "Create token"));
-  const tokenTable = (list) => list.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Created", "Last used", ""].map((t) => h("th", {}, t)))),
-    h("tbody", {}, list.map((t) => h("tr", {},
+  } }, name, h("button", { class: "btn primary", type: "submit" }, icon("key"), "Create token"));
+  const tokenTable = (list) => list.length ? tableIn(["Name", "Created", "Last used", ""],
+    list.map((t) => h("tr", {},
       h("td", {}, h("strong", {}, t.name)),
       h("td", { class: "small muted" }, new Date(t.created_at).toLocaleDateString()),
       h("td", { class: "small muted" }, t.last_used ? ago(t.last_used) : "never"),
-      h("td", {}, h("button", { class: "btn small danger", onclick: (e) => {
+      h("td", { class: "actions-cell" }, h("button", { class: "btn small danger", onclick: (e) => {
         if (!window.confirm(`Revoke the token ${t.name}? The assistant using it loses access.`)) return;
         act(e.currentTarget, async () => { await api("DELETE", `/v1/manage/mcp-tokens/${encodeURIComponent(t.id)}`); route(true); }, "Token revoked");
-      } }, "Revoke"))))))
-    : h("div", { class: "empty" }, "No token.");
+      } }, "Revoke")))))
+    : empty("key", "No token.");
   let rows = tokenTable(tokens);
-  return h("div", { class: "panel stack mcp" },
-    h("h3", {}, "AI assistants (MCP)"),
+  return h("div", { class: "panel stack mcp section" },
+    h("h3", {}, icon("sparkles"), "AI assistants (MCP)"),
     h("p", { class: "small muted" }, "Sunlight is an MCP server: an AI assistant can list and start games, add games by hand and write providers for emulators. ",
       "A token gives full control of Sunlight, and the providers it writes run commands on this PC: only give it to assistants you trust."),
     httpURL ? h("dl", { class: "kv small" }, h("dt", {}, "Endpoint"), h("dd", { class: "mono" }, httpURL),

@@ -20,10 +20,13 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/activity"
+	"github.com/NicolasGuilloux/sunlight/internal/artwork"
 	"github.com/NicolasGuilloux/sunlight/internal/auth"
 	"github.com/NicolasGuilloux/sunlight/internal/custom"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
 	"github.com/NicolasGuilloux/sunlight/internal/marks"
+	"github.com/NicolasGuilloux/sunlight/internal/metadata"
+	"github.com/NicolasGuilloux/sunlight/internal/overrides"
 	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
@@ -67,10 +70,18 @@ type Server struct {
 	Marks *marks.Store
 	// Prompts are the questions providers ask during operations (optional).
 	Prompts *prompt.Manager
+	// Overrides keeps the media the user chose per game (optional), among
+	// what SteamGridDB and IGDB offer (both optional).
+	Overrides   *overrides.Store
+	SteamGridDB *artwork.SteamGridDB
+	IGDB        *metadata.IGDB
 	// SunshineApp is the name of the generic Sunshine app whose command is
 	// `sunlight launch` (returned by the launch endpoint).
 	SunshineApp string
-	Auth        *auth.Manager
+	// Launcher checks that Sunshine has that app, and adds it when the user
+	// asks from the web UI (optional).
+	Launcher *sunshine.Launcher
+	Auth     *auth.Manager
 	// TLS is the served certificate; Info.Fingerprint is used without it.
 	TLS Identity
 	// Sunshine lists the Moonlight clients paired with Sunshine: a request
@@ -223,6 +234,12 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("DELETE /v1/manage/clients/{id}", s.webOnly(s.handleAdminRevoke))
 		mux.Handle("GET /v1/manage/logs", s.webOnly(s.handleLogs))
 		mux.Handle("GET /v1/manage/settings", s.webOnly(s.handleSettings))
+		mux.Handle("GET /v1/manage/sunshine/app", s.webOnly(s.handleSunshineApp))
+		mux.Handle("POST /v1/manage/sunshine/app", s.webOnly(s.handleSunshineAppAdd))
+		mux.Handle("GET /v1/manage/games/{provider}/{id}/media", s.webOnly(s.handleMedia))
+		mux.Handle("PUT /v1/manage/games/{provider}/{id}/media", s.webOnly(s.handleMediaPut))
+		mux.Handle("POST /v1/manage/games/{provider}/{id}/media/refresh", s.webOnly(s.handleMediaRefresh))
+		mux.Handle("GET /v1/manage/media/search", s.webOnly(s.handleMediaSearch))
 		if s.Services != nil {
 			mux.Handle("GET /v1/manage/services", s.webOnly(s.handleServices))
 			mux.Handle("PUT /v1/manage/services", s.webOnly(s.handleServicesPut))
@@ -549,6 +566,7 @@ var Features = []string{
 	"pair_denied",      // GET /v1/pair/{id} error codes pair_denied, pair_expired, pair_not_found; SSE closed on revoke
 	"pair_cancel",      // DELETE /v1/pair/{id}
 	"shortcuts",        // built-in "system" provider (desktop, steam-bigpicture), game.kind, GET /v1/shortcuts, /v1/games kind filter
+	"steamgriddb_id",   // game.steamgriddb_id: the SteamGridDB game the artwork comes from (also igdb_id, chosen from the web UI)
 }
 
 // FeatureSunshinePairing is listed in /v1/info features while Sunlight
@@ -1064,11 +1082,20 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 			running = append(running, ss)
 		}
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{
+	resp := map[string]any{
 		"pending":      pending,
 		"sunshine_app": s.SunshineApp,
 		"running":      running,
-	})
+	}
+	// Without the app in Sunshine, the stream cannot start the game: say so
+	// rather than letting the request expire.
+	if s.Launcher != nil {
+		if c := s.Launcher.Check(); c.Status == sunshine.AppMissing || c.Status == sunshine.AppWrongCommand {
+			resp["sunshine_app_status"] = c.Status
+			s.Log.Warn("launch queued, but Sunshine has no app running `sunlight launch`", "app", s.SunshineApp, "status", c.Status, "file", c.File)
+		}
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }
 
 // handleCancelLaunch drops a queued launch the client gave up on, so a

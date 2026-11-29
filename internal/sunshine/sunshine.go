@@ -1,6 +1,7 @@
-// Package sunshine reads Sunshine's files (never writes them): where its
-// configuration lives, its TLS certificate and key, and the Moonlight clients
-// paired with it (sunshine_state.json).
+// Package sunshine reads Sunshine's files: where its configuration lives,
+// its TLS certificate and key, the Moonlight clients paired with it
+// (sunshine_state.json) and its apps (apps.json). The only write is adding
+// the Sunlight app to apps.json, when the user asks for it (see Launcher).
 //
 // Formats, from Sunshine's source (src/config.cpp, src/nvhttp.cpp,
 // src/platform/*/misc.cpp):
@@ -9,9 +10,10 @@
 //     ~/.var/app/dev.lizardbyte.app.Sunshine/config/sunshine); Windows: the
 //     "config" folder next to sunshine.exe, C:\Program Files\Sunshine\config.
 //   - sunshine.conf: "name = value" lines, "#" starts a comment, no quoting.
-//     cert, pkey, file_state and credentials_file are paths; relative paths
-//     are relative to the config directory. Defaults: credentials/cacert.pem,
-//     credentials/cakey.pem, sunshine_state.json; credentials_file defaults to
+//     cert, pkey, file_state, file_apps and credentials_file are paths;
+//     relative paths are relative to the config directory. Defaults:
+//     credentials/cacert.pem, credentials/cakey.pem, sunshine_state.json,
+//     apps.json; credentials_file defaults to
 //     file_state and only holds the web UI login, which Sunlight never reads.
 //   - sunshine_state.json (Boost property tree JSON: every value is a string,
 //     an empty list is written as ""):
@@ -43,6 +45,7 @@ type Paths struct {
 	Cert        string // server certificate (PEM), `cert`
 	Key         string // its private key (PEM), `pkey`
 	State       string // paired clients and unique id, `file_state`
+	Apps        string // the apps Moonlight can stream, `file_apps`
 	Credentials string // web UI login, `credentials_file` (never read)
 }
 
@@ -148,6 +151,7 @@ func Resolve(dir string, conf map[string]string) Paths {
 		Cert:      path("cert", filepath.Join("credentials", "cacert.pem")),
 		Key:       path("pkey", filepath.Join("credentials", "cakey.pem")),
 		State:     path("file_state", "sunshine_state.json"),
+		Apps:      path("file_apps", "apps.json"),
 	}
 	p.Credentials = p.State
 	if conf["credentials_file"] != "" {

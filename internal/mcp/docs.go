@@ -43,7 +43,8 @@ Provider fields:
     shell, working_dir, env, platform, categories, tags, description, developers, publishers, release_date,
     steam_appid (exact SteamGridDB artwork match, and Steam store metadata, when the game exists on Steam),
     igdb_id (the IGDB game to take the metadata from, when the name search picks the wrong one or none),
-    artwork: {portrait (2:3 cover), hero (wide background), logo (transparent), header (wide 460x215), icon}: http(s) URLs or absolute file paths.
+    steamgriddb_id (the SteamGridDB game to take the artwork from, the id in its steamgriddb.com/game/... URL),
+    artwork: {portrait (2:3 cover), portrait_clean (2:3 cover without the logo or title), hero (wide background), logo (transparent), header (wide 460x215), icon}: http(s) URLs or absolute file paths.
   An entry whose id is the id of a scanned game completes that game (better name, artwork, tags...).
 - hidden: game ids not to list.
 - steam_shortcut_art: true reuses the artwork of a Steam shortcut (added by Steam ROM Manager) whose command mentions the game file.

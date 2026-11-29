@@ -259,6 +259,9 @@ func (p *Provider) applyEntry(g *provider.Game, e Entry) {
 	if e.IGDBID != 0 {
 		g.IGDBID = e.IGDBID
 	}
+	if e.SteamGridDBID != 0 {
+		g.SteamGridDBID = e.SteamGridDBID
+	}
 	if e.Path != "" && g.InstallDir == "" {
 		g.InstallDir = e.Path
 	}

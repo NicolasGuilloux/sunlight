@@ -42,7 +42,13 @@ type Resolver struct {
 type entry struct {
 	Artwork provider.Artwork `json:"artwork"`
 	Miss    bool             `json:"miss,omitempty"`
+	// V is the set of kinds the entry was fetched with (entryVersion); an
+	// older found entry is served but refreshed, so a new kind fills in.
+	V int `json:"v,omitempty"`
 }
+
+// entryVersion changes when assetKinds gains a kind (2: portrait_clean).
+const entryVersion = 2
 
 func (r *Resolver) init() {
 	r.once.Do(func() {
@@ -69,8 +75,11 @@ func (r *Resolver) init() {
 func (r *Resolver) Enabled() bool { return r.Client != nil && r.Client.APIKey() != "" }
 
 // Key identifies the artwork of a game: shared by every provider when the
-// game has a Steam app id, per provider game otherwise.
+// game has a SteamGridDB or Steam app id, per provider game otherwise.
 func Key(g provider.Game) string {
+	if g.SteamGridDBID != 0 {
+		return "steamgriddb/game/" + strconv.Itoa(g.SteamGridDBID)
+	}
 	if g.SteamAppID != 0 {
 		return "steamgriddb/steam/" + strconv.FormatUint(uint64(g.SteamAppID), 10)
 	}
@@ -100,7 +109,7 @@ func (r *Resolver) Cached(g provider.Game) (provider.Artwork, bool) {
 	if de.Miss {
 		ttl = r.MissTTL
 	}
-	if time.Since(saved) > ttl {
+	if time.Since(saved) > ttl || (!de.Miss && de.V < entryVersion) {
 		// Stale: serve it, refresh in the background.
 		r.mu.Lock()
 		r.mem[k] = de
@@ -117,11 +126,11 @@ func (r *Resolver) Cached(g provider.Game) (provider.Artwork, bool) {
 // Resolve implements provider.ArtworkSource.
 func (r *Resolver) Resolve(ctx context.Context, g provider.Game) (provider.Artwork, error) {
 	r.init()
-	a, err := r.Client.Artwork(ctx, Lookup{SteamAppID: g.SteamAppID, Name: g.Name})
-	e := entry{Artwork: a}
+	a, err := r.Client.Artwork(ctx, Lookup{GameID: g.SteamGridDBID, SteamAppID: g.SteamAppID, Name: g.Name})
+	e := entry{Artwork: a, V: entryVersion}
 	switch {
 	case errors.Is(err, ErrNoMatch):
-		e = entry{Miss: true}
+		e = entry{Miss: true, V: entryVersion}
 	case err != nil:
 		return provider.Artwork{}, err
 	}

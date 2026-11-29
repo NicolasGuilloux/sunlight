@@ -20,16 +20,11 @@ import (
 // serves them.
 func PublicGame(g provider.Game) provider.Game {
 	base := "/v1/games/" + url.PathEscape(g.Provider) + "/" + url.PathEscape(g.ID) + "/artwork/"
-	fix := func(v *string, kind string) {
-		if provider.IsLocalArtwork(*v) {
-			*v = base + kind
+	for _, k := range provider.ArtworkKinds {
+		if provider.IsLocalArtwork(g.Artwork.Get(k)) {
+			g.Artwork.Set(k, base+k)
 		}
 	}
-	fix(&g.Artwork.Portrait, "portrait")
-	fix(&g.Artwork.Hero, "hero")
-	fix(&g.Artwork.Logo, "logo")
-	fix(&g.Artwork.Header, "header")
-	fix(&g.Artwork.Icon, "icon")
 	return g
 }
 
@@ -46,26 +41,27 @@ var imageTypes = map[string]string{
 }
 
 // handleArtwork serves an artwork file of a game. Only paths the provider
-// returned for that game are served, and only images.
+// returned for that game are served, and only images. ?source=provider
+// serves the provider's own image, before the user's choice and the shared
+// sources.
 func (s *Server) handleArtwork(w http.ResponseWriter, r *http.Request) {
-	g, err := s.Providers.Game(r.Context(), r.PathValue("provider"), r.PathValue("id"), provider.GameOptions{})
+	var g provider.Game
+	var err error
+	if r.URL.Query().Get("source") == "provider" {
+		p, ok := s.Providers.Get(r.PathValue("provider"))
+		if !ok {
+			writeError(w, http.StatusNotFound, "unknown_provider", "unknown provider")
+			return
+		}
+		g, err = p.Game(r.Context(), r.PathValue("id"))
+	} else {
+		g, err = s.Providers.Game(r.Context(), r.PathValue("provider"), r.PathValue("id"), provider.GameOptions{})
+	}
 	if err != nil {
 		s.providerError(w, err)
 		return
 	}
-	var path string
-	switch r.PathValue("kind") {
-	case "portrait":
-		path = g.Artwork.Portrait
-	case "hero":
-		path = g.Artwork.Hero
-	case "logo":
-		path = g.Artwork.Logo
-	case "header":
-		path = g.Artwork.Header
-	case "icon":
-		path = g.Artwork.Icon
-	}
+	path := g.Artwork.Get(r.PathValue("kind"))
 	if path == "" {
 		writeError(w, http.StatusNotFound, "not_found", "no such artwork")
 		return
@@ -110,7 +106,7 @@ func (s *Server) customError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) handleCustomList(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"definitions": s.Custom.List(), "types": s.Custom.TypeList()})
+	writeJSON(w, http.StatusOK, map[string]any{"definitions": s.Custom.List(), "types": s.Custom.TypeList(), "forms": s.Custom.Forms()})
 }
 
 func (s *Server) handleCustomGet(w http.ResponseWriter, r *http.Request) {
