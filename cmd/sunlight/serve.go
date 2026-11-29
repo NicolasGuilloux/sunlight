@@ -353,9 +353,6 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		},
 	}
 	registry.Sessions = sessions
-	if st != nil {
-		st.SetBusy(steamBusy(sessions))
-	}
 	history, err := activity.Open(filepath.Join(cfg.DataDir, "activity.json"))
 	if err != nil {
 		return fmt.Errorf("play history: %w", err)
@@ -389,6 +386,13 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	// Sunshine pairing: serve Sunshine's certificate and accept the client
 	// certificates of the devices paired with it (files only read).
 	sunPaths, sunFound := sunshine.Locate(cfg.SunshineConfig, cfg.SunshineState, steamRoot)
+	if st != nil {
+		var stream *sunshine.StreamWatch
+		if sunFound {
+			stream = &sunshine.StreamWatch{ConfigDir: sunPaths.ConfigDir, ConfigFile: sunPaths.ConfigFile}
+		}
+		st.SetBusy(steamBusy(sessions, stream))
+	}
 	var sunDevices *sunshine.Devices
 	if sunFound {
 		sunDevices = sunshine.OpenDevices(sunPaths.State, log)

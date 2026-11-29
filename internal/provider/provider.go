@@ -339,6 +339,12 @@ type Download struct {
 	// PromptID is the open prompt the install waits for (state
 	// install_requested), e.g. which library to install into.
 	PromptID string `json:"prompt_id,omitempty"`
+	// Dependency marks a download the store client makes for another game
+	// (Steam runtimes, for example), part of the same install: clients show
+	// it under DependencyOf (the game's id, when known) or hide it, rather
+	// than as a game of its own.
+	Dependency   bool   `json:"dependency,omitempty"`
+	DependencyOf string `json:"dependency_of,omitempty"`
 }
 
 // Library is a place where games are installed.

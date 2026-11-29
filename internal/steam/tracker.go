@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"sync"
@@ -45,6 +46,23 @@ type Tracker struct {
 	requests map[uint32]*request
 	files    map[string]fileStamp
 	scanned  bool
+
+	// The client's content log, for the progress of a running update and
+	// the dependencies it installs (contentlog.go).
+	clog contentLogReader
+	cl   contentLog
+	live map[uint32]*liveTrack
+}
+
+// liveTrack follows the progress of one running update from the content
+// log and the staging folder.
+type liveTrack struct {
+	started time.Time // the update's "update started"
+	// reliable: whether the staging folder's allocated size follows the
+	// download (0 unknown yet, 1 yes, -1 no: the filesystem preallocates).
+	reliable int
+	estimate float64   // bytes downloaded, integrated from the log rate
+	at       time.Time // last sample
 }
 
 type fileStamp struct {
@@ -143,6 +161,10 @@ func (t *Tracker) defaults() {
 		t.apps = map[uint32]*trackedApp{}
 		t.requests = map[uint32]*request{}
 		t.files = map[string]fileStamp{}
+		t.live = map[uint32]*liveTrack{}
+	}
+	if t.clog.path == "" && t.Root != "" {
+		t.clog.path = filepath.Join(t.Root, "logs", "content_log.txt")
 	}
 }
 
@@ -227,6 +249,7 @@ func (t *Tracker) Scan() error {
 		}
 	}
 	t.files = files
+	t.cl = t.clog.read()
 
 	// The first scan only builds the initial picture: no events.
 	pub := func(typ string, data any) {
@@ -244,6 +267,15 @@ func (t *Tracker) Scan() error {
 		}
 		prevState := a.state
 		prevBytes := a.lastBytes
+		// The manifest is not rewritten during a download: the content log
+		// and the staging folder give the progress.
+		la := t.cl.Apps[id]
+		liveActive := la.active() && m.State() != provider.StateInstalled
+		if liveActive {
+			m = t.overlay(id, m, la, seenPath[id], now)
+		} else {
+			delete(t.live, id)
+		}
 		a.m = m
 		a.updated = now
 
@@ -270,12 +302,15 @@ func (t *Tracker) Scan() error {
 			m.BytesToDownload > 0 && (moved || (a.speed > 0 && now.Sub(a.lastChange) < t.StallAfter)) {
 			state = provider.StateDownloading
 		}
+		if liveActive && state != provider.StateUninstalling {
+			state = provider.StateDownloading
+		}
 		if state != provider.StateDownloading || now.Sub(a.lastChange) >= t.StallAfter {
 			a.speed = 0
 		}
 		a.state = state
 
-		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: m.Name}
+		ref := t.ref(id, m.Name)
 		req := t.requests[id]
 		installReq := req != nil && !req.uninstall
 		if installReq && req.stubPending() && seenPath[id] == req.stubPath {
@@ -315,7 +350,7 @@ func (t *Tracker) Scan() error {
 		}
 		delete(t.apps, id)
 		changed = true
-		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: a.m.Name}
+		ref := t.ref(id, a.m.Name)
 		req := t.requests[id]
 		switch {
 		case req != nil && req.stubPath != "" && !req.uninstall && a.state == provider.StateRequested:
@@ -339,7 +374,7 @@ func (t *Tracker) Scan() error {
 			continue // the prompt has its own expiry; the restart waits
 		}
 		age := now.Sub(req.at)
-		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: req.name}
+		ref := t.ref(id, req.name)
 		switch {
 		case age >= t.RequestTTL:
 			delete(t.requests, id)
@@ -380,6 +415,7 @@ func (t *Tracker) requestDownload(req *request) provider.Download {
 	}
 	d.Hint = req.hint()
 	d.PromptID = req.promptID
+	t.markDependency(&d, req.appid)
 	return d
 }
 
@@ -417,6 +453,10 @@ func (t *Tracker) download(a *trackedApp) provider.Download {
 		if req.uninstall && d.State != provider.StateUninstalling {
 			d.State = provider.StateUninstalling
 		}
+	}
+	t.markDependency(&d, a.m.AppID)
+	if d.Hint == "" && !d.Dependency && d.State == provider.StateQueued {
+		d.Hint = t.dependencyHint(a.m.AppID)
 	}
 	return d
 }

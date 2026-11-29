@@ -1,0 +1,161 @@
+
+
+[2026-11-29 20:30:54] Client version: 1794536281
+[2026-11-29 20:30:54] Loaded Steam library folders configuration: /home/user/.local/share/Steam/steamapps/libraryfolders.vdf
+[2026-11-29 20:30:54] Loaded 0 apps from install folder "/home/user/.local/share/Steam/steamapps\appmanifest_*.acf".
+[2026-11-29 20:30:54] Loaded 1 apps from install folder "/mnt/games/GameLibrary/Steam/steamapps\appmanifest_*.acf".
+[2026-11-29 20:30:54] Triggered async write of Steam library folders configuration (2 libraries).
+[2026-11-29 20:31:15] AppID 1030300 scheduler update : Priority Auto Update, not played for 3669161 seconds, update disabled for 0 seconds
+[2026-11-29 20:31:15] AppID 1030300 state changed : Update Required,Update Queued,Update Started,
+[2026-11-29 20:31:15] AppID 1030300 state changed : Update Required,Update Queued,Update Running,Update Started,
+[2026-11-29 20:31:15] WARNING: BStartUpdateDepotsJob: 1030300 missing required app 1070560 - trying to install now but may be too late.
+[2026-11-29 20:31:15] AppID 1070560 state changed : Update Required,
+[2026-11-29 20:31:15] AppID 1070560 scheduler update : Priority First, not played for 1 seconds, update disabled for 0 seconds
+[2026-11-29 20:31:15] AppID 1070560 state changed : Update Required,Update Queued,
+[2026-11-29 20:31:15] AppID 1070560 state changed : Update Required,Update Queued,Update Running,
+[2026-11-29 20:31:15] AppID 1030300 App update changed : Running Update,
+[2026-11-29 20:31:15] AppID 1030300 App update changed : Running Update,Reconfiguring,
+[2026-11-29 20:31:15] AppID 1030300 update canceled : Priority (Suspended)
+[2026-11-29 20:31:15] AppID 1030300 App update changed : Running Update,Reconfiguring,Stopping,
+[2026-11-29 20:31:15] AppID 1030300 App update changed : Running Update,Stopping,
+[2026-11-29 20:31:15] AppID 1030300 App update changed : None
+[2026-11-29 20:31:15] AppID 1070560 state changed : Update Required,Update Queued, (Suspended)
+[2026-11-29 20:31:15] AppID 1030300 state changed : Update Required,Update Queued,Update Started, (Suspended)
+[2026-11-29 20:31:15] AppID 1030300 scheduler finished : staying in schedule (result Suspended, state 0x40a) 
+[2026-11-29 20:31:16] AppID 1070560 state changed : Update Required,Update Queued,Update Running,
+[2026-11-29 20:31:16] AppID 1070560 App update changed : Running Update,
+[2026-11-29 20:31:16] AppID 1070560 App update changed : Running Update,Reconfiguring,
+[2026-11-29 20:31:16] AppID 241100 scheduler update : Priority First, not played for 1795980676 seconds, update disabled for 0 seconds
+[2026-11-29 20:31:16] AppID 1070560 update canceled : Priority (Suspended)
+[2026-11-29 20:31:16] AppID 1070560 App update changed : Running Update,Reconfiguring,Stopping,
+[2026-11-29 20:31:16] AppID 1070560 App update changed : Running Update,Stopping,
+[2026-11-29 20:31:16] AppID 1070560 App update changed : None
+[2026-11-29 20:31:16] AppID 1070560 state changed : Update Required,Update Queued, (Suspended)
+[2026-11-29 20:31:16] AppID 1070560 scheduler finished : staying in schedule (result Suspended, state 0xa) 
+[2026-11-29 20:31:16] AppID 241100 Workshop update changed : Running Update,
+[2026-11-29 20:31:16] AppID 241100 Workshop update changed : Running Update,Reconfiguring,
+[2026-11-29 20:31:17] AppID 241100 Workshop update changed : Running Update,
+[2026-11-29 20:31:17] AppID 241100 has no changes, 1 active: 241100 (1536838824338945129), 1 target: 241100 (1536838824338945129),
+[2026-11-29 20:31:17] AppID 241100 Workshop update changed : Running Update,Staging,
+[2026-11-29 20:31:17] AppID 241100 Workshop update changed : Running Update,
+[2026-11-29 20:31:17] AppID 241100 Workshop update changed : Running Update,Committing,
+[2026-11-29 20:31:17] AppID 241100 starting commit from "/home/user/.local/share/Steam/steamapps/workshop/downloads/241100" to "/home/user/.local/share/Steam/steamapps/workshop/content/241100" : 0 updated, 0 moved, 0 deleted files
+[2026-11-29 20:31:17] AppID 241100 Workshop update changed : Running Update,
+[2026-11-29 20:31:17] AppID 241100 Workshop update changed : None
+[2026-11-29 20:31:17] AppID 241100 scheduler finished : removed from schedule (result No Error, state 0x0) 
+[2026-11-29 20:31:17] AppID 1070560 state changed : Update Required,Update Queued,Update Running,
+[2026-11-29 20:31:17] AppID 1070560 App update changed : Running Update,
+[2026-11-29 20:31:17] AppID 1070560 App update changed : Running Update,Reconfiguring,
+[2026-11-29 20:31:17] AppID 1070560 App update changed : Running Update,
+[2026-11-29 20:31:17] AppID 1070560 App update changed : Running Update,Verifying Installed,
+[2026-11-29 20:31:17] AppID 1070560 App update changed : Running Update,
+[2026-11-29 20:31:17] AppID 1070560 App update changed : Running Update,Preallocating,
+[2026-11-29 20:31:20] AppID 1070560 preallocated 4237 files (212 MB) 
+[2026-11-29 20:31:20] AppID 1070560 App update changed : Running Update,
+[2026-11-29 20:31:20] AppID 1070560 update started : download 0/75258128, store 0/0, reuse 0/0, delta 0/0, stage 0/223012461 
+[2026-11-29 20:31:20] AppID 1070560 state changed : Update Required,Update Queued,Update Running,Update Started,
+[2026-11-29 20:31:20] AppID 1070560 App update changed : Running Update,Downloading,Staging,
+[2026-11-29 20:31:20] Downloading 3594 chunks for depot 1070561 (8475493586714137016)
+[2026-11-29 20:31:28] Increasing target number of download connections to 9 (rate was 0.000, now 63.696)
+[2026-11-29 20:31:31] AppID 1070560 App update changed : Running Update,
+[2026-11-29 20:31:31] AppID 1070560 App update changed : Running Update,Verifying Staged,
+[2026-11-29 20:31:32] Verified 212 MB in '/mnt/games/GameLibrary/Steam', clean bytes tally is now 212 MB
+[2026-11-29 20:31:32] Triggered async write of Steam library folders configuration (2 libraries).
+[2026-11-29 20:31:32] AppID 1070560 App update changed : Running Update,
+[2026-11-29 20:31:32] AppID 1070560 App update changed : Running Update,Committing,
+[2026-11-29 20:31:32] AppID 1070560 starting commit from "/mnt/games/GameLibrary/Steam/steamapps/downloading/1070560" to "/mnt/games/GameLibrary/Steam/steamapps/common/SteamLinuxRuntime" : 5559 updated, 0 moved, 0 deleted files
+[2026-11-29 20:31:33] AppID 1070560 state changed : Fully Installed,Update Queued,Update Running,
+[2026-11-29 20:31:33] AppID 1070560 finished update, 1 mounted depots (BuildID 26115262) : 1070561 (8475493586714137016),
+[2026-11-29 20:31:33] AppID 1070560 App update changed : Running Update,
+[2026-11-29 20:31:33] AppID 1070560 App update changed : None
+[2026-11-29 20:31:33] AppID 1070560 state changed : Fully Installed,Update Queued,
+[2026-11-29 20:31:33] AppID 1070560 state changed : Fully Installed,
+[2026-11-29 20:31:33] AppID 1070560 scheduler finished : removed from schedule (result No Error, state 0xc) 
+[2026-11-29 20:31:33] AppID 1030300 state changed : Update Required,Update Queued,Update Running,Update Started,
+[2026-11-29 20:31:33] WARNING: BStartUpdateDepotsJob: 1030300 missing required app 1391110 - trying to install now but may be too late.
+[2026-11-29 20:31:33] AppID 1391110 state changed : Update Required,
+[2026-11-29 20:31:33] AppID 1391110 scheduler update : Priority First, not played for 0 seconds, update disabled for 0 seconds
+[2026-11-29 20:31:33] AppID 1391110 state changed : Update Required,Update Queued,
+[2026-11-29 20:31:33] AppID 1391110 state changed : Update Required,Update Queued,Update Running,
+[2026-11-29 20:31:33] AppID 1030300 App update changed : Running Update,
+[2026-11-29 20:31:33] AppID 1030300 App update changed : Running Update,Reconfiguring,
+[2026-11-29 20:31:33] AppID 1030300 update canceled : Priority (Suspended)
+[2026-11-29 20:31:33] AppID 1030300 App update changed : Running Update,Reconfiguring,Stopping,
+[2026-11-29 20:31:34] AppID 1030300 App update changed : Running Update,Stopping,
+[2026-11-29 20:31:34] AppID 1030300 App update changed : None
+[2026-11-29 20:31:34] AppID 1391110 state changed : Update Required,Update Queued, (Suspended)
+[2026-11-29 20:31:34] AppID 1030300 state changed : Update Required,Update Queued,Update Started, (Suspended)
+[2026-11-29 20:31:34] AppID 1030300 scheduler finished : staying in schedule (result Suspended, state 0x40a) 
+[2026-11-29 20:31:34] AppID 1391110 state changed : Update Required,Update Queued,Update Running,
+[2026-11-29 20:31:34] AppID 1391110 App update changed : Running Update,
+[2026-11-29 20:31:34] AppID 1391110 App update changed : Running Update,Reconfiguring,
+[2026-11-29 20:31:34] AppID 1391110 App update changed : Running Update,
+[2026-11-29 20:31:34] AppID 1391110 App update changed : Running Update,Verifying Installed,
+[2026-11-29 20:31:35] AppID 1391110 App update changed : Running Update,
+[2026-11-29 20:31:35] AppID 1391110 App update changed : Running Update,Preallocating,
+[2026-11-29 20:31:41] AppID 1391110 preallocated 8666 files (646 MB) 
+[2026-11-29 20:31:41] AppID 1391110 App update changed : Running Update,
+[2026-11-29 20:31:41] AppID 1391110 update started : download 0/192183760, store 0/0, reuse 0/0, delta 0/0, stage 0/677401998 
+[2026-11-29 20:31:41] AppID 1391110 state changed : Update Required,Update Queued,Update Running,Update Started,
+[2026-11-29 20:31:41] AppID 1391110 App update changed : Running Update,Downloading,Staging,
+[2026-11-29 20:31:41] Downloading 8172 chunks for depot 1391111 (7982283169184995105)
+[2026-11-29 20:31:42] Increasing target number of download connections to 10 (rate was 63.696, now 196.215)
+[2026-11-29 20:31:49] AppID 1391110 App update changed : Running Update,
+[2026-11-29 20:31:49] AppID 1391110 App update changed : Running Update,Verifying Staged,
+[2026-11-29 20:31:50] Verified 646 MB in '/mnt/games/GameLibrary/Steam', clean bytes tally is now 858 MB
+[2026-11-29 20:31:50] Triggered async write of Steam library folders configuration (2 libraries).
+[2026-11-29 20:31:50] AppID 1391110 App update changed : Running Update,
+[2026-11-29 20:31:50] AppID 1391110 App update changed : Running Update,Committing,
+[2026-11-29 20:31:50] AppID 1391110 starting commit from "/mnt/games/GameLibrary/Steam/steamapps/downloading/1391110" to "/mnt/games/GameLibrary/Steam/steamapps/common/SteamLinuxRuntime_soldier" : 9889 updated, 0 moved, 0 deleted files
+[2026-11-29 20:31:52] AppID 1391110 state changed : Fully Installed,Update Queued,Update Running,
+[2026-11-29 20:31:52] AppID 1391110 finished update, 1 mounted depots (BuildID 26115965) : 1391111 (7982283169184995105),
+[2026-11-29 20:31:52] AppID 1391110 App update changed : Running Update,
+[2026-11-29 20:31:52] AppID 1391110 App update changed : None
+[2026-11-29 20:31:52] AppID 1391110 state changed : Fully Installed,Update Queued,
+[2026-11-29 20:31:52] AppID 1391110 state changed : Fully Installed,
+[2026-11-29 20:31:52] AppID 1391110 scheduler finished : removed from schedule (result No Error, state 0xc) 
+[2026-11-29 20:31:52] AppID 1030300 state changed : Update Required,Update Queued,Update Running,Update Started,
+[2026-11-29 20:31:52] AppID 1030300 App update changed : Running Update,
+[2026-11-29 20:31:52] AppID 1030300 App update changed : Running Update,Reconfiguring,
+[2026-11-29 20:31:53] AppID 1030300 App update changed : Running Update,
+[2026-11-29 20:31:53] AppID 1030300 App update changed : Running Update,Preallocating,
+[2026-11-29 20:31:55] AppID 1030300 preallocated 2236 files (7844 MB) 
+[2026-11-29 20:31:55] AppID 1030300 App update changed : Running Update,
+[2026-11-29 20:31:55] AppID 1030300 update started : download 0/2274106352, store 0/0, reuse 0/0, delta 0/0, stage 0/8225770198 
+[2026-11-29 20:31:55] AppID 1030300 App update changed : Running Update,Downloading,Staging,
+[2026-11-29 20:31:55] Downloading 9804 chunks for depot 1030303 (7921642076658611197)
+[2026-11-29 20:32:27] Increasing target number of download connections to 11 (rate was 196.215, now 244.754)
+[2026-11-29 20:32:37] Detected write gap 78 MB in file "Hollow Knight Silksong_Data\StreamingAssets\aa\StandaloneLinux64\tk2dcollections_assets_areabone.bundle"
+[2026-11-29 20:32:37] Detected write gap 66 MB in file "Hollow Knight Silksong_Data\StreamingAssets\aa\StandaloneLinux64\tk2dcollections_assets_areacoral.bundle"
+[2026-11-29 20:32:39] Current download rate: 264.160 Mbps
+[2026-11-29 20:32:43] Detected write gap 69 MB in file "Hollow Knight Silksong_Data\StreamingAssets\aa\StandaloneLinux64\tk2dcollections_assets_areaslab.bundle"
+[2026-11-29 20:32:43] Detected write gap 77 MB in file "Hollow Knight Silksong_Data\StreamingAssets\aa\StandaloneLinux64\tk2dcollections_assets_areasong.bundle"
+[2026-11-29 20:32:45] Increasing target number of download connections to 12 (rate was 244.754, now 335.589)
+[2026-11-29 20:33:10] AppID 1030300 App update changed : Running Update,
+[2026-11-29 20:33:10] AppID 1030300 App update changed : Running Update,Verifying Staged,
+[2026-11-29 20:33:11] Verified 1190 MB in '/mnt/games/GameLibrary/Steam', clean bytes tally is now 2049 MB
+[2026-11-29 20:33:11] Triggered async write of Steam library folders configuration (2 libraries).
+[2026-11-29 20:33:11] AppID 1030300 App update changed : Running Update,
+[2026-11-29 20:33:11] AppID 1030300 App update changed : Running Update,Committing,
+[2026-11-29 20:33:11] AppID 1030300 starting commit from "/mnt/games/GameLibrary/Steam/steamapps/downloading/1030300" to "/mnt/games/GameLibrary/Steam/steamapps/common/Hollow Knight Silksong" : 2263 updated, 0 moved, 0 deleted files
+[2026-11-29 20:33:12] AppID 1030300 state changed : Fully Installed,Update Queued,Update Running,
+[2026-11-29 20:33:12] AppID 1030300 finished update, 1 mounted depots (BuildID 22479045) : 1030303 (7921642076658611197),
+[2026-11-29 20:33:12] AppID 1030300 App update changed : Running Update,
+[2026-11-29 20:33:12] AppID 1030300 App update changed : None
+[2026-11-29 20:33:12] AppID 1030300 state changed : Fully Installed,Update Queued,
+[2026-11-29 20:33:12] AppID 1030300 state changed : Fully Installed,
+[2026-11-29 20:33:12] AppID 1030300 scheduler finished : removed from schedule (result No Error, state 0xc) 
+[2026-11-29 20:33:39] Current download rate: 0.000 Mbps
+[2026-11-29 20:36:46] stats: (SteamCache, 106) cache2-par1.steamcontent.com: 278178601 Bytes, 85 sec (26.19 Mbps). 2641 Hits / 37 Misses (99 %, 98 % bytes), score 0.7656
+[2026-11-29 20:36:46] stats: (Invalid, 0) : 2545050005 Bytes, 91 sec (222.97 Mbps). 21328 Hits / 245 Misses (99 %, 98 % bytes), score 0.0000
+[2026-11-29 20:36:46] stats: (SteamCache, 447) cache12-par1.steamcontent.com: 217453936 Bytes, 86 sec (20.32 Mbps). 2228 Hits / 5 Misses (100 %, 100 % bytes), score 0.8032
+[2026-11-29 20:36:46] stats: (SteamCache, 107) cache3-par1.steamcontent.com: 227578835 Bytes, 88 sec (20.68 Mbps). 2436 Hits / 9 Misses (100 %, 100 % bytes), score 0.7949
+[2026-11-29 20:36:46] stats: (SteamCache, 108) cache4-par1.steamcontent.com: 356884368 Bytes, 85 sec (33.61 Mbps). 2942 Hits / 58 Misses (98 %, 95 % bytes), score 0.7460
+[2026-11-29 20:36:46] stats: (SteamCache, 102) cache6-par1.steamcontent.com: 229756745 Bytes, 83 sec (22.04 Mbps). 1843 Hits / 5 Misses (100 %, 99 % bytes), score 0.8208
+[2026-11-29 20:36:46] stats: (SteamCache, 235) cache8-par1.steamcontent.com: 230809840 Bytes, 85 sec (21.84 Mbps). 2548 Hits / 6 Misses (100 %, 100 % bytes), score 0.7645
+[2026-11-29 20:36:46] stats: (SteamCache, 234) cache7-par1.steamcontent.com: 276568192 Bytes, 84 sec (26.26 Mbps). 2558 Hits / 97 Misses (96 %, 96 % bytes), score 0.7544
+[2026-11-29 20:36:46] stats: (SteamCache, 101) cache5-par1.steamcontent.com: 246965104 Bytes, 82 sec (24.02 Mbps). 1888 Hits / 5 Misses (100 %, 100 % bytes), score 0.8184
+[2026-11-29 20:36:46] stats: (SteamCache, 446) cache11-par1.steamcontent.com: 180304160 Bytes, 74 sec (19.49 Mbps). 960 Hits / 3 Misses (100 %, 99 % bytes), score 0.8435
+[2026-11-29 20:36:46] stats: (SteamCache, 398) cache9-par1.steamcontent.com: 244192336 Bytes, 73 sec (26.87 Mbps). 958 Hits / 20 Misses (98 %, 97 % bytes), score 0.8101
+[2026-11-29 20:36:46] stats: (SteamCache, 226) cache7-ams1.steamcontent.com: 50837440 Bytes, 36 sec (11.21 Mbps). 305 Hits / 0 Misses (100 %, 100 % bytes), score 0.8742
+[2026-11-29 20:36:46] stats: (SteamCache, 190) cache1-ams1.steamcontent.com: 5520448 Bytes, 22 sec (2.05 Mbps). 21 Hits / 0 Misses (100 %, 100 % bytes), score 0.8683

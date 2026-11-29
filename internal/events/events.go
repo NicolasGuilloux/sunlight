@@ -38,6 +38,10 @@ type GameRef struct {
 	Provider string `json:"provider"`
 	ID       string `json:"id"`
 	Name     string `json:"name,omitempty"`
+	// Dependency and DependencyOf: see provider.Download (a runtime the
+	// store client installs for another game).
+	Dependency   bool   `json:"dependency,omitempty"`
+	DependencyOf string `json:"dependency_of,omitempty"`
 }
 
 // StateChange is the payload of DownloadState.

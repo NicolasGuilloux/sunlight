@@ -1,0 +1,5 @@
+[2026-11-29 20:18:05.897]: Info: CLIENT DISCONNECTED
+[2026-11-29 20:18:05.978]: Info: [pipewire] PipeWire stream state: paused -> unconnected
+[2026-11-29 20:18:11.863]: Info: Successfully requested the app to exit. Waiting up to 15 seconds for it to close.
+[2026-11-29 20:18:23.864]: Info: All app processes have successfully exited.
+[2026-11-29 20:18:23.868]: Info: Executing Undo Cmd: [/home/steamheadless/.local/bin/sunlight stop]
