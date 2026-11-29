@@ -11,6 +11,7 @@ See [COMPANION.md](COMPANION.md) for the design notes and the decisions taken fo
 - **Providers**: each source of games is a module that lists its games and declares what else it supports: launching (and so stopping), installing, metadata. Steam supports all of them. `GET /v1/providers` lists them with their capabilities. See [Providers](#providers).
 - Games start **through Sunshine**: a Sunshine app runs `sunlight launch`, which starts the game next to the display, follows it, and stops it when the stream is closed. Sunshine's stream parameters (client resolution, fps, HDR...) reach the provider, which can adapt the command line.
 - **Shortcuts**: stream the **desktop**, or **Steam Big Picture**, from the same launch flow as a game (built-in `system` provider). See [Shortcuts](#shortcuts).
+- **Prompts**: a provider can ask the user a question during an operation (which Steam library to install a game into), answered from any client, the web session or an AI assistant. See [Prompts](#prompts).
 - **Games added by hand** (a name and a command) and **custom providers**: a JSON definition scans folders of ROMs and starts each file with an emulator command. See [Manual games and custom providers](#manual-games-and-custom-providers).
 - **Lichii** (Nintendo Switch and Switch 2 emulator) out of the box: AppImage, game folders and play time are read from Lichii's own files. See [Lichii](#lichii).
 - **MCP server** so an AI assistant can list and start games, add games, or write a provider for an emulator. See [AI assistants (MCP)](#ai-assistants-mcp).
@@ -138,6 +139,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--path-map` | | `FROM=TO[,FROM=TO]` prefixes to translate library paths. |
 | `--launcher` | `auto` | `auto`, `exec`, `pipe` or `agent`. |
 | `--steam-cmd` | `steam` / `steam.exe` | Client command for `exec`, and in launch plans (as seen where Sunshine runs). |
+| `--steam-library-install` | `off` | How a Steam install goes into a chosen library. `off`: `steam://install` only, Steam's dialog on the PC picks the library. `manifest` (experimental, see [Installing into a chosen library](#installing-into-a-chosen-library)): Sunlight writes a stub manifest in the library, then sends `steam://install`; with several libraries an install without `{"library"}` asks which one through a [prompt](#prompts), and the Steam provider gets `install_library`. |
 | `--steam-launch-args` | | Arguments added to every Steam launch (`steam -applaunch <appid> <args>`). Placeholders `{width}`, `{height}`, `{fps}`, `{hdr}` (0/1), `{resolution}` (`WxH`), `{appid}` from the stream; a `-flag {value}` pair is dropped when the value is unknown. Game-specific, so rarely useful for every game. |
 | `--agent-socket` | `/run/sunlight/agent.sock` in Docker | Agent socket for `agent` / `auto`. |
 | `--confirm-cmd`, `--confirm-delay` | none, 3s | Shell command run after an install/uninstall URI, to accept the client dialog (see below). Gets `SUNLIGHT_STEAM_URI`, `SUNLIGHT_ACTION`, `SUNLIGHT_APPID`. With the agent, set it on the agent side. |
@@ -295,7 +297,7 @@ Saving the definition keeps only what you set; every field you leave out keeps i
 
 ## AI assistants (MCP)
 
-Sunlight is an [MCP](https://modelcontextprotocol.io/) server. An assistant can check the status, list, start and stop games, install them, add games by hand, write, preview and save custom providers, browse folders for ROMs, and read the logs. Tools: `get_status`, `list_games`, `get_game`, `launch_game`, `stop_game`, `list_sessions`, `install_game`, `uninstall_game`, `cancel_install`, `list_providers`, `get_provider`, `provider_format` (the full definition reference, with examples), `preview_provider`, `save_provider`, `delete_provider`, `save_game`, `delete_game`, `list_files`, `read_logs`, `get_settings`, `set_service_keys` (SteamGridDB and IGDB keys the user gives).
+Sunlight is an [MCP](https://modelcontextprotocol.io/) server. An assistant can check the status, list, start and stop games, install them, add games by hand, write, preview and save custom providers, browse folders for ROMs, and read the logs. Tools: `get_status`, `list_games`, `get_game`, `launch_game`, `stop_game`, `list_sessions`, `install_game`, `uninstall_game`, `cancel_install`, `list_providers`, `get_provider`, `provider_format` (the full definition reference, with examples), `preview_provider`, `save_provider`, `delete_provider`, `save_game`, `delete_game`, `list_files`, `read_logs`, `get_settings`, `set_service_keys` (SteamGridDB and IGDB keys the user gives), `list_prompts` and `answer_prompt` (answer or cancel a [prompt](#prompts)).
 
 - **On the PC, or over SSH** (no token: it uses the local admin API through `admin.json`):
   ```sh
@@ -359,7 +361,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/shortcuts` | token | `{"shortcuts": [...]}`: the [shortcuts](#shortcuts) (`desktop`, `steam-bigpicture`), games with `"kind": "shortcut"`, sorted by name. |
 | `GET /v1/categories` | token | `{"categories": [{"name", "count"}], "tags": [...]}` for the games matching the same query as `/v1/games`, most used first. |
 | `GET /v1/games/{provider}/{id}` | token | One game with `details` (metadata) and resolved artwork. Query: `lang=fr` (else `Accept-Language`, else `--language`), `details=false`. |
-| `POST /v1/games/{provider}/{id}/install` | token | `202` with a download. Optional body `{"library": "<path from /v1/system libraries>"}` (providers with `install_library` only, otherwise `501 not_supported`; `400 unknown_library`). `409 already_installed`, `503 provider_unavailable` when the client cannot be reached. Idempotent while pending. |
+| `POST /v1/games/{provider}/{id}/install` | token | `202` with a download. Optional body `{"library": "<path from /v1/libraries>"}` (providers with `install_library` only, otherwise `501 not_supported`; `400 unknown_library`). Without it, a provider may ask which library through a [prompt](#prompts): the download is then `install_requested` with `prompt_id` until it is answered (Steam with `--steam-library-install manifest` and several libraries). `409 already_installed`, `503 provider_unavailable` when the client cannot be reached. Idempotent while pending. |
 | `POST /v1/games/{provider}/{id}/cancel` | token | `202` with the download as it is after the cancel: `not_installed` when the request was dropped, `uninstalling` while the store client removes a partial download. Cancels an install that is `install_requested`, `queued`, `downloading` or `paused`; `409 not_downloading` otherwise (`409 busy` for the update of an installed Steam game, which would uninstall it); `501 not_supported` without the `cancel` capability. Idempotent while cancelling. |
 | `POST /v1/games/{provider}/{id}/pause`, `.../resume` | token | `202` with the download. Providers with the `pause` capability only (none today: Steam has no documented command for it), `501 not_supported` otherwise. |
 | `POST /v1/games/{provider}/{id}/update` | token | `202` with the download, for a game in `update_required`. Providers with the `update` capability only (none today), `501 not_supported` otherwise. |
@@ -375,6 +377,10 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/events` | token | Server-Sent Events, see below. |
 | `GET /v1/games/{provider}/{id}/artwork/{kind}` | token | Local artwork of a custom game (`portrait`, `hero`, `logo`, `header`, `icon`); games carry this URL instead of the file path. |
 | `GET /v1/libraries` | token | Install locations and disk space, lighter than `/v1/system`: `{"libraries": [...], "disks": [...], "total_bytes", "free_bytes", "used_bytes"}`. A library has `provider`, `path`, `label`, `total_bytes` and `free_bytes` (of its disk), `used_bytes` (its installed games), `disk_id`, `games`, `error`. `disks` lists each disk once, `{"id", "total_bytes", "free_bytes", "used_bytes", "libraries": [paths]}`, and the totals add the disks up. |
+| `GET /v1/prompts` | token | `{"prompts": [...]}`: the open [prompts](#prompts), oldest first. |
+| `GET /v1/prompts/{id}` | token | One prompt, open or closed within the last hour. `404 prompt_not_found`. |
+| `POST /v1/prompts/{id}/answer` | token | Body `{"option": "<option id>"}`. `200` with the answered prompt. `400 invalid_option` (unknown or disabled option), `404 prompt_not_found`, `409 prompt_closed` (answered by another client, cancelled or expired). The first answer wins. |
+| `POST /v1/prompts/{id}/cancel` | token | `200` with the cancelled prompt; the operation that asked is aborted (an install request is dropped: `install.cancelled`). `404 prompt_not_found`, `409 prompt_closed`. |
 | `GET /v1/system` | token | Version, platform, uptime, libraries with free/total bytes, per-provider status (`providers.steam`: root, launcher, owned source and count, user). |
 
 "token" in the Auth column means a paired device: a bearer token, or a client certificate paired with Sunshine ([Sunshine pairing](#sunshine-pairing)); a web UI session also works. A provider without a capability answers `501 not_supported`; an unknown provider `404 unknown_provider`.
@@ -393,6 +399,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `sunshine_pairing` | Present only while Sunshine's certificate is served and its paired clients can be read: client-certificate authentication, `GET /v1/me`, `tls_source`, `409 sunshine_paired` on `DELETE /v1/pair`. See [Sunshine pairing](#sunshine-pairing). |
 | `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
 | `shortcuts` | Built-in `system` provider with the `desktop` and `steam-bigpicture` shortcuts, `kind` on games, `GET /v1/shortcuts`, `/v1/games` `kind` filter. See [Shortcuts](#shortcuts). |
+| `prompts` | `GET /v1/prompts`, `GET /v1/prompts/{id}`, `POST .../answer` and `.../cancel`, events `prompt.created` and `prompt.closed`, `prompts` in the SSE snapshot, `prompt_id` on downloads. See [Prompts](#prompts). |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
 ```json
@@ -490,13 +497,13 @@ A play history entry (`GET /v1/activity`, `activity.updated`):
  "stream": {"app_name": "Sunlight", "width": 2560, "height": 1440, "fps": 120, "hdr": true}}
 ```
 
-States: `not_installed`, `install_requested` (URI sent, Steam has not written a manifest yet), `queued`, `downloading`, `paused`, `update_required`, `uninstalling`, `installed`.
+States: `not_installed`, `install_requested` (URI sent, Steam has not written a manifest yet; with `prompt_id` while a prompt asks where to install), `queued`, `downloading`, `paused`, `update_required`, `uninstalling`, `installed`.
 
 Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game references use `provider` (it was `store` before API version 2):
 
 | Type | Data |
 | --- | --- |
-| `snapshot` | First event of every connection: `{"downloads": [...], "sessions": [...]}`. |
+| `snapshot` | First event of every connection: `{"downloads": [...], "sessions": [...], "prompts": [...]}` (`prompts`: the open prompts). |
 | `install.requested` | Download. |
 | `install.attention` | Download with a `hint`: no reaction from Steam 30 s after the request, the client probably shows a dialog. |
 | `download.state` | `{provider, id, name, from, to}`. |
@@ -513,8 +520,29 @@ Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game refere
 | `game.starting`, `game.started`, `game.stopping`, `game.stopped` | Session. |
 | `activity.updated` | `{provider, id, name, activity, session}`: a session that counts (30 s or more, exited or stopped) was added to the play history; `activity` is the game's new summary, `session` the history entry. |
 | `marks.updated` | `{provider, id, name, favorite, hidden}`: a client marked or unmarked a favorite, or hid or showed a game. |
+| `prompt.created` | `{prompt}`: a provider asks a question (the whole prompt object under `prompt`). |
+| `prompt.closed` | `{id, state, answer}`: the prompt was answered (`answer` is the option id), cancelled or expired. Close its dialog; when another device answered, say so. |
 
 A `: ping` comment is sent every 15 s.
+
+### Prompts
+
+A provider can ask the user a question in the middle of an operation, today the Steam library of an install. Every client sees it (`GET /v1/prompts` on connect, then `prompt.created` and `prompt.closed`), and the first valid answer wins: a device, the web session or an assistant (MCP `answer_prompt`). The operation waits; a cancelled prompt aborts it, and so does an unanswered prompt after 10 minutes (`expired`).
+
+```json
+{"id": "5b5ae12ca249319b", "provider": "steam", "game_id": "1145360", "game_name": "Hades",
+ "kind": "choice", "title": "Où installer Hades ?", "message": "Taille estimée : 15 Go.",
+ "options": [
+   {"id": "/home/steamheadless/.local/share/Steam", "label": "/home/steamheadless/.local/share/Steam", "detail": "412 Go libres", "recommended": true},
+   {"id": "/mnt/small/SteamLibrary", "label": "Small (/mnt/small/SteamLibrary)", "detail": "8 Go libres",
+    "disabled": true, "disabled_reason": "Espace insuffisant : 15 Go nécessaires"}],
+ "created_at": "2026-11-29T20:10:00Z", "expires_at": "2026-11-29T20:20:00Z", "state": "open"}
+```
+
+- `kind`: `choice` (pick one option) or `confirm` (options `ok` and `cancel`; answering `cancel` is an answer, unlike `POST .../cancel`).
+- `state`: `open`, `answered` (with `answer`, the option id), `cancelled`, `expired`.
+- Options: `label`, optional `detail`, `recommended` (focus it or list it first), `disabled` with `disabled_reason` (grey it out; answering it gives `400 invalid_option`).
+- Titles and labels are in the server `--language`. `game_id` and `game_name` are set when the question is about a game: show it on that game's page and download card too (the download has the same `prompt_id`).
 
 ## Web UI
 
@@ -530,13 +558,28 @@ Security: the password is stored as PBKDF2-SHA256 (600,000 iterations). A login 
 
 - **Reaching the client from a sidecar.** Sunlight never needs to share a process namespace with Steam. The chosen path is the agent: the same binary, started inside steam-headless, receives URIs over a Unix socket in a shared volume and runs `steam <uri>` there, which is the documented way to hand a URI to a running client. Tested between two Linux containers with a fake `steam`. The alternative `pipe` mode writes the URI to `~/.steam/steam.pipe`, the FIFO the Linux client reads commands from. It needs no agent, but the format of that pipe is undocumented, so it is experimental.
 - **Install dialog.** `steam://install/<appid>` most likely opens Steam's install dialog (library folder and shortcuts) instead of starting right away. Sunlight handles both cases: the download shows as `install_requested`, and after 30 s without a manifest it publishes `install.attention` with a hint so Moonshine can tell the user to confirm on the PC. To make it hands-free, set a confirm command, for example with xdotool on the steam-headless display (`xdotool search --sync --onlyvisible --name "^Install" windowactivate --sync key Return`). The window title still needs checking on the real client. Uninstall works the same way.
+- **Library choice.** See [Installing into a chosen library](#installing-into-a-chosen-library).
 - **Steam Web API key.** Optional. Without it, the owned list only contains games used or installed on this PC with this account.
+
+### Installing into a chosen library
+
+Steam has no documented way to install a game into a given library: `steam://install/<appid>` opens the client's install dialog, which preselects the last library used (`LastInstallFolderIndex` in the user's `localconfig.vdf`) and waits for a click on the PC. Nobody may be at the PC: the dialog then stays open, and the install waits.
+
+With `--steam-library-install manifest`, Sunlight does this instead (experimental, off by default, and `install_library` stays false without it):
+
+1. Several libraries (from `libraryfolders.vdf`, unreadable disks left out): an install without `{"library"}` opens a `choice` prompt, "Où installer <jeu> ?" / "Where to install <game>?", one option per library (id = path; the label adds the Steam library label), free space as detail, the client's default library recommended (`LastInstallFolderIndex`, else the one with the most free space), libraries too small disabled when the size is known (public depots of the app for this OS in `appinfo.vdf`, Windows depots on Linux when there is no Linux one). One library: no prompt.
+2. On the answer (or with `{"library"}`), Sunlight writes `steamapps/appmanifest_<appid>.acf` in that library: `StateFlags` 1026 (update required, update started), the app's `installdir` from `appinfo.vdf`, `LastOwner` the current account. It never overwrites a manifest.
+3. It sends `steam://install/<appid>`. For an app the client knows as installed but out of date, this starts the update in the app's library, without a dialog.
+4. The download stays `install_requested` until the client rewrites the stub; from then on the manifest drives the state as for any install. If the client never takes the stub over (15 minutes), Sunlight deletes it and sends `install.expired`; cancelling before that deletes it too. If the client installs elsewhere (its dialog opened after all), its manifest wins and the stub is deleted.
+
+What is not verified yet: whether a running client picks up a manifest written while it runs (it loads them at start: `Loaded N apps from install folder` in `logs/content_log.txt`), or needs a restart, in which case step 3 opens the dialog and the `install.attention` hint applies. Until a real test on steam-headless confirms it, keep `off`.
 
 ## What still needs a real PC
 
 - `steam steam://install/<appid>` through the agent on steam-headless: the init.d location, the user the script runs as, `DISPLAY`.
 - Whether the install and uninstall dialogs appear, their window titles, and a working `--confirm-cmd`.
-- Cancel: `steam://uninstall/<appid>` on a game that is downloading, queued or paused stops the download and removes the partial files (assumed; the API reports `uninstalling` until the manifest disappears). Steam has no documented URI to pause, resume or update a download, or to choose the library of an install, so the Steam provider does not advertise `pause`, `update` nor `install_library`.
+- Cancel: `steam://uninstall/<appid>` on a game that is downloading, queued or paused stops the download and removes the partial files (assumed; the API reports `uninstalling` until the manifest disappears). Steam has no documented URI to pause, resume or update a download, so the Steam provider does not advertise `pause` nor `update`; `install_library` needs `--steam-library-install manifest`.
+- `--steam-library-install manifest`: does a running client pick up the stub manifest on `steam://install/<appid>` (no dialog, download into the chosen library), or only after a restart? See [Installing into a chosen library](#installing-into-a-chosen-library).
 - `pipe` mode: does the client accept a bare `steam://...` line on `~/.steam/steam.pipe`?
 - How often Steam rewrites the appmanifest during a download (it decides how smooth the progress is), and the `StateFlags` values seen during download, pause, update and uninstall.
 - `appinfo.vdf` parsing on a current client (v29 format, tested on synthetic files only).
@@ -560,6 +603,7 @@ internal/steam        Steam provider: libraries, manifests, owned games, appinfo
 internal/custom       declarative providers: definitions, folder scan, manual games, Steam shortcut artwork, manager
 internal/lichii       Lichii provider type: detection, defaults, play time, status
 internal/shortcuts    built-in "system" provider: desktop and Steam Big Picture shortcuts
+internal/prompt       questions providers ask during an operation: prompts, answers, expiry, events
 internal/mcp          MCP server (JSON-RPC, Streamable HTTP) and its tools
 internal/session      launch/stop: session manager, control socket, runner, process finders
 internal/activity     play history of the sessions (activity.json)

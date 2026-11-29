@@ -29,6 +29,8 @@ const (
 	GameStopped        = "game.stopped"          // data: session.Session (with end reason)
 	MarksUpdated       = "marks.updated"         // data: api.MarksChange (favorite or hidden changed)
 	ActivityUpdated    = "activity.updated"      // data: activity.Change (a finished session was added to the play history)
+	PromptCreated      = "prompt.created"        // data: prompt.Created {prompt} (a provider asks the user a question)
+	PromptClosed       = "prompt.closed"         // data: prompt.Closed {id, state, answer?}
 )
 
 // GameRef identifies a game in event payloads.

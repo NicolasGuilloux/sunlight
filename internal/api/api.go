@@ -24,6 +24,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/custom"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
 	"github.com/NicolasGuilloux/sunlight/internal/marks"
+	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
@@ -64,6 +65,8 @@ type Server struct {
 	History *activity.Store
 	// Marks keeps favorite and hidden games (optional).
 	Marks *marks.Store
+	// Prompts are the questions providers ask during operations (optional).
+	Prompts *prompt.Manager
 	// SunshineApp is the name of the generic Sunshine app whose command is
 	// `sunlight launch` (returned by the launch endpoint).
 	SunshineApp string
@@ -200,6 +203,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/events", s.authed(s.handleEvents))
 	mux.Handle("GET /v1/system", s.authed(s.handleSystem))
 	mux.Handle("GET /v1/libraries", s.authed(s.handleLibraries))
+	mux.Handle("GET /v1/prompts", s.authed(s.handlePrompts))
+	mux.Handle("GET /v1/prompts/{id}", s.authed(s.handlePrompt))
+	mux.Handle("POST /v1/prompts/{id}/answer", s.authed(s.handlePromptAnswer))
+	mux.Handle("POST /v1/prompts/{id}/cancel", s.authed(s.handlePromptCancel))
 	if s.Web != nil {
 		// Web UI: static files, login, and the administration a paired
 		// device cannot do (pairings, devices, logs, settings).
@@ -550,6 +557,11 @@ var Features = []string{
 // (GET /v1/me, tls_source, 409 sunshine_paired on DELETE /v1/pair).
 const FeatureSunshinePairing = "sunshine_pairing"
 
+// FeaturePrompts is listed in /v1/info features when providers can ask
+// questions: GET /v1/prompts, GET /v1/prompts/{id}, POST .../answer and
+// .../cancel, events prompt.created and prompt.closed, download.prompt_id.
+const FeaturePrompts = "prompts"
+
 // fingerprint is the SHA-256 of the certificate served now.
 func (s *Server) fingerprint() string {
 	if s.TLS != nil {
@@ -574,6 +586,9 @@ func (s *Server) features() []string {
 	out := append([]string(nil), Features...)
 	if s.sunshinePairing() {
 		out = append(out, FeatureSunshinePairing)
+	}
+	if s.Prompts != nil {
+		out = append(out, FeaturePrompts)
 	}
 	return out
 }
@@ -1191,6 +1206,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	snap := map[string]any{"downloads": s.Providers.Downloads(), "sessions": []session.Session{}}
 	if s.Sessions != nil {
 		snap["sessions"] = s.Sessions.Sessions()
+	}
+	if s.Prompts != nil {
+		snap["prompts"] = s.Prompts.List()
 	}
 	writeSSE(w, events.Event{Type: "snapshot", Time: time.Now().UTC(), Data: snap})
 	flusher.Flush()

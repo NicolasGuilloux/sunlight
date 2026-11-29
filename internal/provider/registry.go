@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 )
 
 // ArtworkSource adds artwork from a shared service (SteamGridDB) to games of
@@ -100,6 +102,7 @@ type Registry struct {
 	byID      map[string]Provider
 	runCtx    context.Context
 	cancels   map[string]context.CancelFunc
+	prompter  prompt.Prompter // given to providers that ask questions (SetPrompter)
 
 	Artwork         ArtworkSource    // optional
 	Metadata        MetadataEnricher // optional
@@ -188,6 +191,7 @@ func (r *Registry) removeLocked(id string) {
 }
 
 func (r *Registry) startLocked(p Provider) {
+	r.givePrompterLocked(p)
 	run, ok := p.(Runner)
 	if !ok || r.runCtx == nil {
 		return

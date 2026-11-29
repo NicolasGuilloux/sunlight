@@ -13,6 +13,9 @@ import (
 
 // LibraryFolder is one entry of libraryfolders.vdf.
 type LibraryFolder struct {
+	// Index is the folder number in libraryfolders.vdf, as used by the
+	// client (localconfig LastInstallFolderIndex); 0 for the Steam root.
+	Index     int
 	Path      string
 	Label     string
 	TotalSize int64
@@ -34,16 +37,18 @@ func ParseLibraryFolders(data []byte) ([]LibraryFolder, error) {
 	}
 	var out []LibraryFolder
 	for _, c := range lf.Children {
-		if _, err := strconv.Atoi(c.Key); err != nil {
+		idx, err := strconv.Atoi(c.Key)
+		if err != nil {
 			continue // TimeNextStatsReport, ContentStatsID, ...
 		}
 		if !c.IsObject() {
 			if c.Value != "" {
-				out = append(out, LibraryFolder{Path: c.Value})
+				out = append(out, LibraryFolder{Index: idx, Path: c.Value})
 			}
 			continue
 		}
 		f := LibraryFolder{
+			Index:     idx,
 			Path:      c.String("path"),
 			Label:     c.String("label"),
 			TotalSize: c.Int64("totalsize"),

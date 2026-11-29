@@ -69,6 +69,47 @@ type request struct {
 	name      string
 	at        time.Time
 	attention bool
+	// promptID: the install waits for a prompt (which library); the
+	// provider drops or continues the request when it is answered.
+	promptID string
+	// stub: the stub manifest Sunlight wrote for an install into a chosen
+	// library, with its size and time; until the client rewrites it, the
+	// install is still "requested". An unanswered stub is removed.
+	stubPath string
+	stubMod  time.Time
+	stubSize int64
+}
+
+// stubPending reports whether req's stub manifest is still the one
+// Sunlight wrote (the client has not taken it over).
+func (req *request) stubPending() bool {
+	if req == nil || req.stubPath == "" {
+		return false
+	}
+	fi, err := os.Stat(req.stubPath)
+	return err == nil && fi.ModTime().Equal(req.stubMod) && fi.Size() == req.stubSize
+}
+
+// removeStubLocked deletes req's stub manifest if the client has not taken
+// it over, and forgets the app it made appear.
+func (t *Tracker) removeStubLocked(req *request) {
+	if t.removeStubFileLocked(req) {
+		delete(t.apps, req.appid)
+	}
+}
+
+// removeStubFileLocked deletes req's stub manifest if the client has not
+// taken it over.
+func (t *Tracker) removeStubFileLocked(req *request) bool {
+	if !req.stubPending() {
+		return false
+	}
+	if err := os.Remove(req.stubPath); err != nil {
+		t.Log.Warn("steam: cannot remove stub manifest", "path", req.stubPath, "err", err)
+		return false
+	}
+	delete(t.files, req.stubPath)
+	return true
 }
 
 func (t *Tracker) defaults() {
@@ -146,6 +187,7 @@ func (t *Tracker) Scan() error {
 	t.libs, t.libErr = libs, err
 
 	seen := map[uint32]AppManifest{}
+	seenPath := map[uint32]string{}
 	files := map[string]fileStamp{}
 	for _, lib := range libs {
 		paths, err := ManifestPaths(lib.Path)
@@ -165,6 +207,7 @@ func (t *Tracker) Scan() error {
 					if ok {
 						files[p] = st
 						seen[st.m.AppID] = st.m
+						seenPath[st.m.AppID] = p
 					}
 					continue
 				}
@@ -175,6 +218,7 @@ func (t *Tracker) Scan() error {
 				continue // same app in two libraries: keep the newest manifest
 			}
 			seen[st.m.AppID] = st.m
+			seenPath[st.m.AppID] = p
 		}
 	}
 	t.files = files
@@ -229,6 +273,12 @@ func (t *Tracker) Scan() error {
 		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: m.Name}
 		req := t.requests[id]
 		installReq := req != nil && !req.uninstall
+		if installReq && req.stubPending() && seenPath[id] == req.stubPath {
+			// Our stub, untouched: the client has not reacted yet.
+			a.state = provider.StateRequested
+			a.speed = 0
+			continue
+		}
 		switch {
 		case existed && prevState != state:
 			pub(events.DownloadState, events.StateChange{GameRef: ref, From: string(prevState), To: string(state)})
@@ -246,6 +296,11 @@ func (t *Tracker) Scan() error {
 		// drives the state.
 		if installReq && state != provider.StateNotInstalled {
 			t.Log.Info("steam picked up install", "appid", id, "name", m.Name, "state", state)
+			if req.stubPath != "" && seenPath[id] != req.stubPath {
+				// Installed elsewhere (from the client's dialog): our stub
+				// is a leftover.
+				t.removeStubFileLocked(req)
+			}
 			delete(t.requests, id)
 		}
 	}
@@ -257,9 +312,15 @@ func (t *Tracker) Scan() error {
 		changed = true
 		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: a.m.Name}
 		req := t.requests[id]
-		if req != nil && req.cancel {
+		switch {
+		case req != nil && req.stubPath != "" && !req.uninstall && a.state == provider.StateRequested:
+			// Our stub disappeared before the client took it over.
 			pub(events.InstallCancelled, ref)
-		} else {
+			delete(t.requests, id)
+			continue
+		case req != nil && req.cancel:
+			pub(events.InstallCancelled, ref)
+		default:
 			pub(events.UninstallFinished, ref)
 		}
 		if req != nil && req.uninstall {
@@ -269,11 +330,15 @@ func (t *Tracker) Scan() error {
 
 	// Requests still waiting for the client.
 	for id, req := range t.requests {
+		if req.promptID != "" {
+			continue // the prompt has its own expiry
+		}
 		age := now.Sub(req.at)
 		ref := events.GameRef{Provider: ProviderID, ID: strconv.FormatUint(uint64(id), 10), Name: req.name}
 		switch {
 		case age >= t.RequestTTL:
 			delete(t.requests, id)
+			t.removeStubLocked(req)
 			if !req.uninstall {
 				pub(events.InstallExpired, ref)
 			}
@@ -311,6 +376,7 @@ func (t *Tracker) requestDownload(req *request) provider.Download {
 	if req.attention {
 		d.Hint = attentionHint
 	}
+	d.PromptID = req.promptID
 	return d
 }
 
@@ -353,6 +419,28 @@ func (t *Tracker) Request(appid uint32, name string, uninstall bool) provider.Do
 	return t.requestDownload(req)
 }
 
+// RequestPrompt records an install waiting for prompt promptID (state
+// install_requested with prompt_id).
+func (t *Tracker) RequestPrompt(appid uint32, name, promptID string) provider.Download {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.defaults()
+	req := &request{appid: appid, name: name, at: t.now(), promptID: promptID}
+	t.requests[appid] = req
+	return t.requestDownload(req)
+}
+
+// RequestStub records an install into a library through the stub manifest
+// at path (its size and modification time as written).
+func (t *Tracker) RequestStub(appid uint32, name, path string, mod time.Time, size int64) provider.Download {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.defaults()
+	req := &request{appid: appid, name: name, at: t.now(), stubPath: path, stubMod: mod, stubSize: size}
+	t.requests[appid] = req
+	return t.requestDownload(req)
+}
+
 // RequestCancel records that an uninstall was sent to cancel the install of
 // appid: when its manifest disappears, InstallCancelled is published instead
 // of UninstallFinished.
@@ -378,6 +466,7 @@ func (t *Tracker) DropRequest(appid uint32) (provider.Download, bool) {
 	if req == nil || req.uninstall {
 		return provider.Download{}, false
 	}
+	t.removeStubLocked(req) // the app disappears with our stub
 	if _, ok := t.apps[appid]; ok {
 		return provider.Download{}, false
 	}

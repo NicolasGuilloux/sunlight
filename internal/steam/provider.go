@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/sysinfo"
 )
@@ -59,6 +60,11 @@ type Config struct {
 	// requests filling categories and tags (default 1.5 s); negative
 	// disables the background fetch.
 	BackgroundDetails time.Duration
+	// LibraryInstall is how an install goes into a chosen library:
+	// LibraryInstallOff ("", default) or LibraryInstallManifest. With
+	// manifest, an install with several libraries asks which one through
+	// the prompter (provider.PromptUser).
+	LibraryInstall string
 }
 
 // Provider implements provider.Provider for Steam: listing, install,
@@ -78,6 +84,11 @@ type Provider struct {
 
 	tagOnce sync.Once
 	tags    *tagState
+
+	imu      sync.Mutex // serializes install requests
+	pmu      sync.Mutex
+	prompter prompt.Prompter
+	tickets  map[uint32]*prompt.Ticket // open library prompts by app
 }
 
 // New creates the provider. The Steam root must exist.
@@ -116,6 +127,9 @@ func New(cfg Config) (*Provider, error) {
 	}
 	if cfg.Launcher == nil {
 		return nil, errors.New("steam: a launcher is required")
+	}
+	if err := ValidLibraryInstall(cfg.LibraryInstall); err != nil {
+		return nil, err
 	}
 	s := &Provider{cfg: cfg, log: cfg.Log}
 	s.tracker = &Tracker{Root: root, PathMap: cfg.PathMap, Events: cfg.Events, Log: cfg.Log}
@@ -370,11 +384,15 @@ func (s *Provider) Game(ctx context.Context, id string) (provider.Game, error) {
 
 // Install asks the client to install appid and starts tracking it. Calling it
 // again while the install is pending or running returns the current state.
+// With Config.LibraryInstall, a game Steam does not know yet goes into a
+// library chosen through a prompt (several libraries) or into the only one.
 func (s *Provider) Install(ctx context.Context, id string) (provider.Download, error) {
 	appid, err := parseAppID(id)
 	if err != nil {
 		return provider.Download{}, err
 	}
+	s.imu.Lock()
+	defer s.imu.Unlock()
 	s.ensureScanned()
 	if a, ok := s.tracker.Apps()[appid]; ok {
 		switch {
@@ -389,6 +407,17 @@ func (s *Provider) Install(ctx context.Context, id string) (provider.Download, e
 		return d, nil
 	}
 	name := s.nameOf(ctx, appid)
+	if _, known := s.tracker.Apps()[appid]; !known {
+		if d, handled, err := s.installChoice(ctx, appid, name); handled {
+			return d, err
+		}
+	}
+	return s.requestInstall(ctx, appid, name)
+}
+
+// requestInstall sends steam://install/<appid> (the client picks the
+// library, or knows it for an update).
+func (s *Provider) requestInstall(ctx context.Context, appid uint32, name string) (provider.Download, error) {
 	if err := s.cfg.Launcher.Open(ctx, InstallURI(appid)); err != nil {
 		if errors.Is(err, ErrNoLauncher) {
 			return provider.Download{}, fmt.Errorf("%w: %v", provider.ErrUnavailable, err)
@@ -440,6 +469,7 @@ func (s *Provider) Cancel(ctx context.Context, id string) (provider.Download, er
 	}
 	s.ensureScanned()
 	if d, ok := s.tracker.DropRequest(appid); ok {
+		s.cancelPrompt(appid) // after the drop: the prompt waiter finds nothing to drop
 		s.log.Info("install request cancelled", "appid", appid, "name", d.Name)
 		s.cfg.Events.Publish(events.InstallCancelled, events.GameRef{Provider: ProviderID, ID: id, Name: d.Name})
 		return d, nil
@@ -472,11 +502,17 @@ func (s *Provider) nameOf(ctx context.Context, appid uint32) string {
 			return o.Name
 		}
 	}
+	if info, err := s.appInfo(appid); err == nil && info.Name != "" {
+		return info.Name
+	}
 	return fmt.Sprintf("Steam app %d", appid)
 }
 
 // Downloads lists active operations.
 func (s *Provider) Downloads() []provider.Download { return s.tracker.Downloads() }
+
+// diskUsage reads the free space of a library (replaced in tests).
+var diskUsage = sysinfo.Disk
 
 // Libraries lists library folders with disk usage.
 func (s *Provider) Libraries(ctx context.Context) ([]provider.Library, error) {
@@ -491,7 +527,7 @@ func (s *Provider) Libraries(ctx context.Context) ([]provider.Library, error) {
 	out := make([]provider.Library, 0, len(libs))
 	for _, l := range libs {
 		cl := provider.Library{Provider: ProviderID, Path: l.Path, Label: l.Label, Games: counts[l.Path], UsedBytes: used[l.Path]}
-		if du, err := sysinfo.Disk(l.Path); err == nil {
+		if du, err := diskUsage(l.Path); err == nil {
 			cl.TotalBytes, cl.FreeBytes, cl.DiskID = du.TotalBytes, du.FreeBytes, du.ID
 		} else {
 			cl.Error = err.Error()

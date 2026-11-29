@@ -71,7 +71,9 @@ type Updater interface {
 }
 
 // LibraryInstaller is implemented by installers that can install a game into
-// a chosen library (a Library.Path).
+// a chosen library (a Library.Path). A provider whose mechanism depends on
+// its configuration also implements InstallLibraryEnabled; install_library
+// is false while it returns false.
 type LibraryInstaller interface {
 	InstallTo(ctx context.Context, id, library string) (Download, error)
 }
@@ -119,6 +121,9 @@ func CapabilitiesOf(p Provider) Capabilities {
 	_, pause := p.(Pauser)
 	_, update := p.(Updater)
 	_, lib := p.(LibraryInstaller)
+	if le, ok := p.(interface{ InstallLibraryEnabled() bool }); ok && !le.InstallLibraryEnabled() {
+		lib = false
+	}
 	return Capabilities{Launch: launch, Stop: launch, Install: install, Metadata: meta, Edit: edit && ed.Editable(),
 		Cancel: install && cancel, Pause: install && pause, Update: install && update, InstallLibrary: install && lib}
 }
@@ -331,6 +336,9 @@ type Download struct {
 	// Hint is a human-readable note, e.g. when the store client seems to wait
 	// for a confirmation on the PC.
 	Hint string `json:"hint,omitempty"`
+	// PromptID is the open prompt the install waits for (state
+	// install_requested), e.g. which library to install into.
+	PromptID string `json:"prompt_id,omitempty"`
 }
 
 // Library is a place where games are installed.

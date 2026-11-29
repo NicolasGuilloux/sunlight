@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/NicolasGuilloux/sunlight/internal/custom"
+	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
@@ -36,6 +37,7 @@ type Backend struct {
 	Services    *settings.Store // optional: API keys editable at run time
 	Info        func() map[string]any
 	SunshineApp string
+	Prompts     *prompt.Manager // optional: questions asked by providers
 	// PublicGame rewrites local artwork paths into API URLs.
 	PublicGame func(provider.Game) provider.Game
 }
@@ -134,6 +136,13 @@ func (s *Server) toolList() []tool {
 			"a Twitch application from dev.twitch.tv/console: client id and client secret). Omit a field to keep it, send \"\" to remove it. Only use keys the user gave you.",
 			schema: obj(map[string]any{"steamgriddb_api_key": str("SteamGridDB API key"), "igdb_client_id": str("Twitch client id"),
 				"igdb_client_secret": str("Twitch client secret")}), mutates: true, run: s.setServiceKeys},
+		{name: "list_prompts", description: "Open questions asked by providers during an operation (for example which Steam library to install a game into), with their options. " +
+			"An open prompt blocks its operation until it is answered, cancelled or expired.",
+			schema: obj(map[string]any{}), run: s.listPrompts},
+		{name: "answer_prompt", description: "Answer an open prompt with one of its option ids (not a disabled one), or cancel it with cancel: true, which aborts the operation that asked. " +
+			"The first answer wins, from any client. Only answer what the user chose or clearly asked for.",
+			schema:  obj(map[string]any{"id": str("prompt id"), "option": str("option id"), "cancel": boolean("cancel the prompt instead of answering")}, "id"),
+			mutates: true, run: s.answerPrompt},
 	}
 	return s.tools
 }

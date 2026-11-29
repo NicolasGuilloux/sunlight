@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/NicolasGuilloux/sunlight/internal/vdf"
@@ -22,6 +23,56 @@ type AppInfo struct {
 	AppID uint32
 	Name  string
 	Type  string // "game", "tool", "application", "dlc", "config", "demo", ...
+	// InstallDir is the folder name under steamapps/common (config.installdir).
+	InstallDir string
+	// Depots are the app's own content depots (not DLC, not shared
+	// redistributables from other apps), with their public size.
+	Depots []Depot
+}
+
+// Depot is one content depot of an app (appinfo depots section).
+type Depot struct {
+	ID       uint32
+	OSList   []string // "windows", "linux", "macos"; empty: every OS
+	Language string   // "" for every language
+	Size     int64    // installed size of the public branch (bytes)
+}
+
+// InstallSize estimates the disk space the app needs on goos ("linux",
+// "windows", "darwin"): the depots for that OS (Windows ones on Linux when
+// there is no Linux depot, as Proton does) without language-specific ones.
+// 0 when unknown.
+func (a AppInfo) InstallSize(goos string) int64 {
+	want := map[string]string{"linux": "linux", "windows": "windows", "darwin": "macos"}[goos]
+	has := func(os string) bool {
+		for _, d := range a.Depots {
+			for _, o := range d.OSList {
+				if o == os {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if want == "linux" && !has("linux") {
+		want = "windows"
+	}
+	var total int64
+	for _, d := range a.Depots {
+		if d.Language != "" {
+			continue
+		}
+		ok := len(d.OSList) == 0
+		for _, o := range d.OSList {
+			if o == want {
+				ok = true
+			}
+		}
+		if ok {
+			total += d.Size
+		}
+	}
+	return total
 }
 
 // IsGame reports whether the app is something a user would launch.
@@ -105,7 +156,8 @@ func ParseAppInfo(data []byte, want map[uint32]bool) (map[uint32]AppInfo, error)
 			return out, fmt.Errorf("appinfo: app %d: %w", appid, err)
 		}
 		common := kv.Get("appinfo", "common")
-		out[appid] = AppInfo{AppID: appid, Name: common.String("name"), Type: common.String("type")}
+		out[appid] = AppInfo{AppID: appid, Name: common.String("name"), Type: common.String("type"),
+			InstallDir: kv.String("appinfo", "config", "installdir"), Depots: parseDepots(kv.Get("appinfo", "depots"))}
 	}
 }
 
@@ -128,4 +180,37 @@ func parseStringTable(data []byte) ([]string, error) {
 		data = data[j+1:]
 	}
 	return table, nil
+}
+
+// parseDepots reads the depots section: numbered depots with
+// config.oslist, config.language, manifests.public.size (maxsize in older
+// entries); DLC depots (dlcappid), shared redistributables (depotfromapp,
+// sharedinstall) and low-violence variants are skipped.
+func parseDepots(n *vdf.Node) []Depot {
+	if n == nil {
+		return nil
+	}
+	var out []Depot
+	for _, d := range n.Children {
+		id, err := strconv.ParseUint(d.Key, 10, 32)
+		if err != nil || !d.IsObject() {
+			continue // branches, baselanguages, ...
+		}
+		if d.String("dlcappid") != "" || d.String("depotfromapp") != "" || d.String("sharedinstall") == "1" ||
+			d.String("config", "lowviolence") == "1" {
+			continue
+		}
+		size := d.Int64("manifests", "public", "size")
+		if size == 0 {
+			size = d.Int64("maxsize")
+		}
+		var oslist []string
+		for _, o := range strings.Split(d.String("config", "oslist"), ",") {
+			if o = strings.TrimSpace(strings.ToLower(o)); o != "" {
+				oslist = append(oslist, o)
+			}
+		}
+		out = append(out, Depot{ID: uint32(id), OSList: oslist, Language: d.String("config", "language"), Size: size})
+	}
+	return out
 }
