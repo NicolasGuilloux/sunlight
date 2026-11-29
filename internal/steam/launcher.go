@@ -45,11 +45,15 @@ type LauncherConfig struct {
 	Log          *slog.Logger
 }
 
-var allowedURI = regexp.MustCompile(`^steam://(install|uninstall)/([0-9]{1,10})$`)
+var (
+	allowedURI    = regexp.MustCompile(`^steam://(install|uninstall)/([0-9]{1,10})$`)
+	bigPictureURI = regexp.MustCompile(`^steam://(open|close)/bigpicture$`)
+)
 
-// ValidateURI restricts what Sunlight (and the agent) will ever open.
+// ValidateURI restricts what Sunlight (and the agent) will ever open:
+// install and uninstall of an app, opening and closing Big Picture.
 func ValidateURI(uri string) error {
-	if !allowedURI.MatchString(uri) {
+	if !allowedURI.MatchString(uri) && !bigPictureURI.MatchString(uri) {
 		return fmt.Errorf("steam uri not allowed: %q", uri)
 	}
 	return nil
@@ -58,6 +62,12 @@ func ValidateURI(uri string) error {
 // InstallURI and UninstallURI build the client commands.
 func InstallURI(appid uint32) string   { return fmt.Sprintf("steam://install/%d", appid) }
 func UninstallURI(appid uint32) string { return fmt.Sprintf("steam://uninstall/%d", appid) }
+
+// Big Picture URIs (the steam-bigpicture shortcut).
+const (
+	OpenBigPictureURI  = "steam://open/bigpicture"
+	CloseBigPictureURI = "steam://close/bigpicture"
+)
 
 // NewLauncher builds the launcher for cfg.Mode.
 func NewLauncher(cfg LauncherConfig) (Launcher, error) {
@@ -203,7 +213,11 @@ func (c *confirmLauncher) Open(ctx context.Context, uri string) error {
 	if strings.HasPrefix(c.Launcher.Name(), "auto(agent:") {
 		return nil
 	}
+	// Only install and uninstall open a dialog to confirm.
 	m := allowedURI.FindStringSubmatch(uri)
+	if m == nil {
+		return nil
+	}
 	go func() {
 		time.Sleep(c.cfg.ConfirmDelay)
 		cmd := shellCommand(c.cfg.ConfirmCmd)

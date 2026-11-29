@@ -34,6 +34,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/service"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
+	"github.com/NicolasGuilloux/sunlight/internal/shortcuts"
 	"github.com/NicolasGuilloux/sunlight/internal/steam"
 	"github.com/NicolasGuilloux/sunlight/internal/sunshine"
 	"github.com/NicolasGuilloux/sunlight/internal/tlscert"
@@ -253,7 +254,9 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	}
 	log.Info("steam found", "root", st.Root(), "launcher", launcher.Name(), "web_api", cfg.SteamAPIKey != "")
 
-	registry, err := provider.NewRegistry(st)
+	// Built-in shortcuts: the desktop, and Steam Big Picture with Steam.
+	system := shortcuts.New(shortcuts.Config{Language: cfg.Language, SteamCmd: st.ClientCmd()})
+	registry, err := provider.NewRegistry(st, system)
 	if err != nil {
 		return err
 	}
@@ -267,7 +270,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		Registry: registry,
 		Env:      custom.Env{Home: home, SteamRoot: st.Root(), Log: log},
 		Types:    map[string]custom.Type{lichii.TypeName: lichii.Type()},
-		Reserved: func(id string) bool { return id == steam.ProviderID },
+		Reserved: func(id string) bool { return id == steam.ProviderID || id == shortcuts.ProviderID },
 		OnChange: func() { broker.Publish(events.LibraryChanged, nil) },
 	}
 	if err := customs.Load(); err != nil {
@@ -314,7 +317,10 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		Planner: registry,
 		Events:  broker,
 		Log:     log,
-		LocalStop: func(_ context.Context, plan provider.LaunchPlan) (bool, error) {
+		LocalStop: func(ctx context.Context, plan provider.LaunchPlan) (bool, error) {
+			if handled, found, err := shortcuts.StopOrphan(ctx, plan, launcher.Open); handled {
+				return found, err
+			}
 			return runner.Stop(plan)
 		},
 	}

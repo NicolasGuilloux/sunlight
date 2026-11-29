@@ -178,6 +178,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/providers", s.authed(s.handleProviders))
 	mux.Handle("GET /v1/games", s.authed(s.handleGames))
 	mux.Handle("GET /v1/categories", s.authed(s.handleCategories))
+	mux.Handle("GET /v1/shortcuts", s.authed(s.handleShortcuts))
 	mux.Handle("GET /v1/games/{provider}/{id}", s.authed(s.handleGame))
 	mux.Handle("GET /v1/games/{provider}/{id}/artwork/{kind}", s.authed(s.handleArtwork))
 	mux.Handle("POST /v1/games/{provider}/{id}/install", s.authed(s.handleInstall))
@@ -540,6 +541,7 @@ var Features = []string{
 	"marks",            // favorite and hidden: game.favorite, game.hidden, POST|DELETE .../favorite and .../hidden, marks.updated, /v1/games favorite and hidden filters
 	"pair_denied",      // GET /v1/pair/{id} error codes pair_denied, pair_expired, pair_not_found; SSE closed on revoke
 	"pair_cancel",      // DELETE /v1/pair/{id}
+	"shortcuts",        // built-in "system" provider (desktop, steam-bigpicture), game.kind, GET /v1/shortcuts, /v1/games kind filter
 }
 
 // FeatureSunshinePairing is listed in /v1/info features while Sunlight
@@ -700,10 +702,15 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 }
 
 // gameFilter reads ?provider=, ?installed=, ?category= and ?tag=
-// (repeatable, all must match) and ?q= (name search).
+// (repeatable, all must match), ?q= (name search) and ?kind= (game by
+// default, shortcut or all).
 func (s *Server) gameFilter(w http.ResponseWriter, r *http.Request) (provider.Filter, bool) {
 	q := r.URL.Query()
-	f := provider.Filter{Provider: q.Get("provider"), Categories: q["category"], Tags: q["tag"], Query: q.Get("q")}
+	f := provider.Filter{Provider: q.Get("provider"), Categories: q["category"], Tags: q["tag"], Query: q.Get("q"), Kind: q.Get("kind")}
+	if !provider.ValidKind(f.Kind) {
+		writeError(w, http.StatusBadRequest, "bad_request", "kind must be game, shortcut or all")
+		return f, false
+	}
 	if f.Provider != "" {
 		if _, ok := s.Providers.Get(f.Provider); !ok {
 			writeError(w, http.StatusNotFound, "unknown_provider", fmt.Sprintf("unknown provider %q", f.Provider))
@@ -761,6 +768,17 @@ func (s *Server) handleGames(w http.ResponseWriter, r *http.Request) {
 		games = games[:limit]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"games": publicGames(games), "total": total})
+}
+
+// handleShortcuts lists the shortcuts (desktop, Steam Big Picture), sorted
+// by name.
+func (s *Server) handleShortcuts(w http.ResponseWriter, r *http.Request) {
+	games, err := s.Providers.Games(r.Context(), provider.Filter{Kind: provider.KindShortcut}, provider.ListOptions{})
+	if err != nil {
+		s.providerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"shortcuts": publicGames(games)})
 }
 
 // limitParam reads ?limit= (0 when absent).

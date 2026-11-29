@@ -18,11 +18,32 @@ type Filter struct {
 	States     []State  // any of these states (empty: all)
 	Favorite   *bool
 	Hidden     *bool
+	// Kind is KindGame (also when empty), KindShortcut or KindAll.
+	Kind string
+}
+
+// KindAll in Filter.Kind lists games and shortcuts.
+const KindAll = "all"
+
+// ValidKind reports whether k can be a Filter.Kind.
+func ValidKind(k string) bool {
+	return k == "" || k == KindGame || k == KindShortcut || k == KindAll
 }
 
 // Match reports whether g passes the filter (the provider is checked by the
 // registry before listing).
 func (f Filter) Match(g Game) bool {
+	switch f.Kind {
+	case KindAll:
+	case KindShortcut:
+		if g.Kind != KindShortcut {
+			return false
+		}
+	default:
+		if g.Kind == KindShortcut {
+			return false
+		}
+	}
 	if f.Installed != nil && g.Installed != *f.Installed {
 		return false
 	}

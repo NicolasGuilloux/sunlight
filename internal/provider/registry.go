@@ -57,6 +57,16 @@ type switchable interface{ Enabled() bool }
 // what the user typed (custom providers): the enricher completes them.
 type PartialMetadata interface{ PartialMetadata() bool }
 
+// Plain is implemented by providers whose entries must not be completed by
+// the shared artwork and metadata sources (built-in shortcuts: a search for
+// "Desktop" would only find unrelated games).
+type Plain interface{ Plain() bool }
+
+func isPlain(p Provider) bool {
+	pl, ok := p.(Plain)
+	return ok && pl.Plain()
+}
+
 // SessionView tells the registry which games are running.
 type SessionView interface {
 	Running(provider, id string) bool
@@ -222,6 +232,9 @@ type Info struct {
 // Capabilities of provider p, including the shared artwork source.
 func (r *Registry) Capabilities(p Provider) Capabilities {
 	c := CapabilitiesOf(p)
+	if isPlain(p) {
+		return c
+	}
 	_, own := p.(interface{ HasArtwork() bool })
 	c.Artwork = r.artwork() != nil || own
 	if r.enrichable(p) {
@@ -254,7 +267,7 @@ func (r *Registry) metadata() MetadataEnricher {
 // enrichable reports whether the games of p get metadata from the enricher:
 // providers without metadata, or with partial metadata.
 func (r *Registry) enrichable(p Provider) bool {
-	if r.metadata() == nil {
+	if r.metadata() == nil || isPlain(p) {
 		return false
 	}
 	if _, ok := p.(MetadataSource); !ok {
@@ -282,6 +295,7 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 	var out []Game
 	var unknown []Game // to enrich
 	fallback := map[[2]string]Artwork{}
+	plainKeys := map[[2]string]bool{} // no shared artwork
 	meta := r.metadata()
 	for _, p := range r.Providers() {
 		if f.Provider != "" && p.ID() != f.Provider {
@@ -290,6 +304,13 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 		gs, err := p.Games(ctx, opts)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.ID(), err)
+		}
+		plain := isPlain(p)
+		for i := range gs {
+			setKind(&gs[i])
+			if plain {
+				plainKeys[[2]string{gs[i].Provider, gs[i].ID}] = true
+			}
 		}
 		if r.enrichable(p) {
 			// Labels first: the filter matches them.
@@ -314,6 +335,10 @@ func (r *Registry) Games(ctx context.Context, f Filter, opts ListOptions) ([]Gam
 	for _, g := range out {
 		r.decorate(&g)
 		if !f.Match(g) {
+			continue
+		}
+		if plainKeys[[2]string{g.Provider, g.ID}] {
+			kept = append(kept, g)
 			continue
 		}
 		if !r.applyCachedArtwork(&g) {
@@ -362,6 +387,7 @@ func (r *Registry) Game(ctx context.Context, providerID, id string, opts GameOpt
 	if err != nil {
 		return Game{}, err
 	}
+	setKind(&g)
 	r.decorate(&g)
 	lang := opts.Language
 	if lang == "" {
@@ -383,7 +409,7 @@ func (r *Registry) Game(ctx context.Context, providerID, id string, opts GameOpt
 		applyEnrichment(&g, e)
 		extra = &e
 	}
-	if a := r.artwork(); a != nil {
+	if a := r.artwork(); a != nil && !isPlain(p) {
 		if !r.applyCachedArtwork(&g) {
 			actx, cancel := context.WithTimeout(ctx, r.DetailsTimeout)
 			a, err := a.Resolve(actx, g)
@@ -532,8 +558,15 @@ func IsLocalArtwork(v string) bool {
 		(len(v) > 2 && v[1] == ':' && (v[2] == '\\' || v[2] == '/') && ('a' <= v[0]|32 && v[0]|32 <= 'z'))
 }
 
+// setKind fills a missing kind: providers only set it for shortcuts.
+func setKind(g *Game) {
+	if g.Kind == "" {
+		g.Kind = KindGame
+	}
+}
+
 // decorate adds what Sunlight knows about a game beyond its provider: the
-// running flag, the user's marks and the play history. The history fills last_played when it
+// running flag, the user's marks and the play history (not for shortcuts). The history fills last_played when it
 // is more recent, and playtime_minutes when the provider has none (Steam's
 // own play time already counts the sessions started through Sunlight).
 func (r *Registry) decorate(g *Game) {
@@ -549,7 +582,9 @@ func (r *Registry) decorate(g *Game) {
 			g.Hidden = *hidden
 		}
 	}
-	if r.History != nil {
+	// Shortcuts stay out of play statistics (recently played, play time);
+	// their sessions are still listed by /v1/activity.
+	if r.History != nil && g.Kind != KindShortcut {
 		if a, ok := r.History.Activity(g.Provider, g.ID); ok {
 			g.Activity = &a
 			if g.LastPlayed == nil || a.LastPlayed.After(*g.LastPlayed) {

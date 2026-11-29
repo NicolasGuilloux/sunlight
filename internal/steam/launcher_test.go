@@ -11,12 +11,12 @@ import (
 )
 
 func TestValidateURI(t *testing.T) {
-	for _, ok := range []string{"steam://install/570", "steam://uninstall/1145360"} {
+	for _, ok := range []string{"steam://install/570", "steam://uninstall/1145360", OpenBigPictureURI, CloseBigPictureURI} {
 		if err := ValidateURI(ok); err != nil {
 			t.Errorf("%s rejected: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"steam://rungameid/570", "steam://install/570;rm -rf /", "steam://install/", "http://x", "steam://install/570 --x"} {
+	for _, bad := range []string{"steam://rungameid/570", "steam://install/570;rm -rf /", "steam://install/", "http://x", "steam://install/570 --x", "steam://open/bigpicture/x", "steam://open/console", "steam://close/bigpicture;x"} {
 		if err := ValidateURI(bad); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
@@ -72,6 +72,32 @@ func TestExecLauncherAndConfirm(t *testing.T) {
 	waitFor(t, confirmLog, "install 570")
 	if err := l.Open(context.Background(), "steam://rungameid/570"); err == nil {
 		t.Error("disallowed uri opened")
+	}
+}
+
+// Big Picture URIs go through the same launcher, without the confirm
+// command (there is no dialog to accept).
+func TestExecLauncherBigPicture(t *testing.T) {
+	cmd, log := fakeSteam(t)
+	confirmLog := filepath.Join(t.TempDir(), "confirm.log")
+	l, err := NewLauncher(LauncherConfig{
+		Mode:         ModeExec,
+		SteamCmd:     cmd,
+		ConfirmCmd:   `echo "$SUNLIGHT_ACTION" >> ` + confirmLog,
+		ConfirmDelay: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, uri := range []string{OpenBigPictureURI, CloseBigPictureURI} {
+		if err := l.Open(context.Background(), uri); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, log, uri)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if b, err := os.ReadFile(confirmLog); err == nil {
+		t.Errorf("confirm command ran for Big Picture: %q", b)
 	}
 }
 

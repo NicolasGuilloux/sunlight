@@ -25,8 +25,11 @@ type LaunchPlan struct {
 	// Detach starts Command in its own session, not tied to the runner. Used
 	// when Command may become a long-lived client (`steam` starts the client
 	// when it is not running yet).
-	Detach bool  `json:"detach,omitempty"`
-	Watch  Watch `json:"watch"`
+	Detach bool `json:"detach,omitempty"`
+	// StopCommand is run when a WatchHold session ends (stop requested or
+	// stream over), without waiting for it to exit.
+	StopCommand []string `json:"stop_command,omitempty"`
+	Watch       Watch    `json:"watch"`
 }
 
 // WatchKind tells the runner how to know the game is running.
@@ -39,6 +42,10 @@ const (
 	// WatchSteam: Command hands the game to the Steam client and returns. The
 	// runner follows the processes Steam starts for SteamAppID.
 	WatchSteam WatchKind = "steam"
+	// WatchHold: nothing to follow (the desktop, Steam Big Picture). Command,
+	// when set, is started and not waited for; the session lasts until a
+	// stop or the end of the stream, then StopCommand runs.
+	WatchHold WatchKind = "hold"
 )
 
 // Watch describes how to follow and stop a running game.
@@ -55,6 +62,10 @@ type Watch struct {
 	// process group. Set by the session manager once the game runs, so an
 	// orphaned game can still be stopped.
 	PID int `json:"pid,omitempty"`
+	// CloseURI is the steam:// URI that ends a WatchHold shortcut
+	// (steam://close/bigpicture). The server opens it through its Steam
+	// launcher (exec or agent) when it stops a session whose runner is gone.
+	CloseURI string `json:"close_uri,omitempty"`
 }
 
 // Seconds is a duration serialized as a number of seconds.

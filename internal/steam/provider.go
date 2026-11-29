@@ -155,6 +155,10 @@ func (s *Provider) Run(ctx context.Context) {
 func (s *Provider) ID() string   { return ProviderID }
 func (s *Provider) Name() string { return "Steam" }
 
+// ClientCmd is the Steam client command written in launch plans ("steam",
+// steam.exe on Windows).
+func (s *Provider) ClientCmd() string { return s.cfg.ClientCmd }
+
 // HasArtwork: Steam games come with Steam CDN artwork.
 func (s *Provider) HasArtwork() bool { return true }
 

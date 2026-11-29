@@ -74,6 +74,8 @@ func (r *Runner) Run(plan provider.LaunchPlan, started func(pid int), stop <-cha
 	switch plan.Watch.Kind {
 	case provider.WatchSteam:
 		return r.runWatched(plan, started, stop)
+	case provider.WatchHold:
+		return r.runHold(plan, started, stop)
 	case provider.WatchProcess, "":
 		return r.runProcess(plan, started, stop)
 	}
@@ -220,11 +222,66 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 	}
 }
 
+// runHold: nothing to follow. Command (optional) is started and left alone;
+// the session lasts until stop is closed (stop request, or Sunshine ending
+// the stream), then StopCommand runs.
+func (r *Runner) runHold(plan provider.LaunchPlan, started func(int), stop <-chan struct{}) (Result, error) {
+	if len(plan.Command) > 0 {
+		if err := r.startDetached(plan.Command, plan); err != nil {
+			return Result{}, err
+		}
+	}
+	r.Log.Info("shortcut running", "name", plan.Name)
+	if started != nil {
+		started(0)
+	}
+	<-stop
+	r.Log.Info("ending shortcut", "name", plan.Name)
+	r.runStopCommand(plan)
+	return Result{Reason: "stopped"}, nil
+}
+
+// startDetached starts argv in its own session and reaps it in the
+// background: `steam <uri>` forwards the URI and exits, or becomes the Steam
+// client when none runs, which must outlive the runner.
+func (r *Runner) startDetached(argv []string, plan provider.LaunchPlan) error {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), plan.Env...)
+	cmd.Dir = plan.Dir
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %s: %w", argv[0], err)
+	}
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			r.Log.Debug("command exited", "command", argv, "err", err)
+		}
+	}()
+	return nil
+}
+
+// runStopCommand runs plan.StopCommand, if any, without waiting for it.
+func (r *Runner) runStopCommand(plan provider.LaunchPlan) {
+	if len(plan.StopCommand) == 0 {
+		return
+	}
+	if err := r.startDetached(plan.StopCommand, plan); err != nil {
+		r.Log.Warn("stop command", "name", plan.Name, "err", err)
+		return
+	}
+	r.Log.Info("stop command started", "name", plan.Name, "command", plan.StopCommand)
+}
+
 // Stop stops a game described by plan when the runner that started it is
-// gone. A process game is found by its process group (Watch.PID). It
-// reports whether game processes were found.
+// gone. A process game is found by its process group (Watch.PID); a held
+// shortcut only runs its StopCommand. It reports whether game processes
+// were found; a held shortcut always counts as found (the session can end).
 func (r *Runner) Stop(plan provider.LaunchPlan) (bool, error) {
 	r.defaults()
+	if plan.Watch.Kind == provider.WatchHold {
+		r.runStopCommand(plan)
+		return true, nil
+	}
 	if plan.Watch.Kind != provider.WatchSteam {
 		pid := plan.Watch.PID
 		if pid <= 0 || !groupAlive(pid) {

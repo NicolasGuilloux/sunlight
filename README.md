@@ -10,6 +10,7 @@ See [COMPANION.md](COMPANION.md) for the design notes and the decisions taken fo
 
 - **Providers**: each source of games is a module that lists its games and declares what else it supports: launching (and so stopping), installing, metadata. Steam supports all of them. `GET /v1/providers` lists them with their capabilities. See [Providers](#providers).
 - Games start **through Sunshine**: a Sunshine app runs `sunlight launch`, which starts the game next to the display, follows it, and stops it when the stream is closed. Sunshine's stream parameters (client resolution, fps, HDR...) reach the provider, which can adapt the command line.
+- **Shortcuts**: stream the **desktop**, or **Steam Big Picture**, from the same launch flow as a game (built-in `system` provider). See [Shortcuts](#shortcuts).
 - **Games added by hand** (a name and a command) and **custom providers**: a JSON definition scans folders of ROMs and starts each file with an emulator command. See [Manual games and custom providers](#manual-games-and-custom-providers).
 - **Lichii** (Nintendo Switch and Switch 2 emulator) out of the box: AppImage, game folders and play time are read from Lichii's own files. See [Lichii](#lichii).
 - **MCP server** so an AI assistant can list and start games, add games, or write a provider for an emulator. See [AI assistants (MCP)](#ai-assistants-mcp).
@@ -190,6 +191,17 @@ How a Steam game is followed: `steam steam://rungameid/<appid>` returns at once,
 
 If the runner dies without reporting (killed), the session stays as `orphaned`: `sunlight stop` run where the game runs stops it, and the API can stop it when the server itself runs next to the game (Windows).
 
+### Shortcuts
+
+The built-in `system` provider lists two shortcuts, launched and stopped like games (`POST /v1/games/system/{id}/launch`, then a stream of the `Sunlight` app; `.../stop`):
+
+| id | Name | What `sunlight launch` does |
+| --- | --- | --- |
+| `desktop` | `Bureau` / `Desktop` (French or not, from `--language`) | Starts nothing: the stream shows the desktop. The runner waits until Sunshine ends the stream or a stop is requested. Always listed. |
+| `steam-bigpicture` | `Steam Big Picture` | Runs `steam steam://open/bigpicture` (`steam.exe` on Windows; the command of launch plans, detached so a `steam` that becomes the client is never killed) and waits the same way. At the end it runs `steam steam://close/bigpicture`: Big Picture closes, Steam keeps running. Listed with the Steam provider. |
+
+Shortcuts are games with `"kind": "shortcut"` (games have `"kind": "game"`; clients treat a missing kind as a game). `/v1/games` leaves them out unless `kind=shortcut` or `kind=all` is given, and `GET /v1/shortcuts` lists them. Their sessions, events (`game.starting`, `game.started`, `game.stopped`) and `/v1/activity` entries work as for games, but they stay out of the play statistics: no `last_played`, `playtime_minutes` or `activity` on the shortcut, so `sort=recent` and `sort=playtime` are not affected. They get no SteamGridDB artwork or IGDB metadata (a search for "Desktop" would only find unrelated games). An orphaned Big Picture session stopped by the server is closed by opening `steam://close/bigpicture` through the server's Steam launcher (`--launcher`: exec or agent); the agent allows `steam://open/bigpicture` and `steam://close/bigpicture` next to install and uninstall.
+
 ## Providers
 
 A provider implements `provider.Provider` (`internal/provider`): an id used in URLs, a display name, `Games` and `Game`. Optional capabilities are interfaces:
@@ -201,9 +213,11 @@ A provider implements `provider.Provider` (`internal/provider`): an id used in U
 | `MetadataSource` (`Details`) | description, genres, media... | Steam store `appdetails` |
 | `Runner` | background job | download tracker |
 
+The built-in `system` provider (see [Shortcuts](#shortcuts)) only implements `Launcher`: its capabilities are `launch` and `stop`, and `system` cannot be used as a custom provider id.
+
 Every game carries `categories` and `tags` (see below), so clients and the web UI can filter any provider the same way.
 
-Providers do not run games themselves: `LaunchPlan` returns a command, extra environment, and how to follow the game (`process`: the command is the game, as for an emulator; `steam`: the game is handed to Steam). The plan runs wherever Sunshine runs `sunlight launch`, which is not the server's container in the sidecar setup. A game can carry a `steam_appid` (exact SteamGridDB match) and a `platform` (for emulators). Artwork from SteamGridDB is added by the registry for every provider, so a new provider gets it for free.
+Providers do not run games themselves: `LaunchPlan` returns a command, extra environment, and how to follow the game (`process`: the command is the game, as for an emulator; `steam`: the game is handed to Steam; `hold`: nothing to follow, the session lasts until the stream ends or a stop, then an optional stop command runs, used by shortcuts). The plan runs wherever Sunshine runs `sunlight launch`, which is not the server's container in the sidecar setup. A game can carry a `steam_appid` (exact SteamGridDB match) and a `platform` (for emulators). Artwork from SteamGridDB is added by the registry for every provider, so a new provider gets it for free.
 
 ### Categories and tags
 
@@ -340,7 +354,8 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `DELETE /v1/pair/{id}` | none | The client withdraws its own pending request (knowing the request id is the authorization, as for `GET`): `204`, and the PIN leaves the pending list (`sunlight pair list`, web UI). `404 pair_not_found` when the request is unknown or already settled (approved, denied, expired). |
 | `DELETE /v1/pair` | token | The device unpairs itself: revokes the bearer token it sends (`204`), and only that one. A web session cannot use it; revoking other devices stays an owner action. A device authenticated by Sunshine pairing gets `409 sunshine_paired`: unpair it in Sunshine. |
 | `GET /v1/providers` | token | `{"providers": [{"id", "name", "capabilities": {"launch", "stop", "install", "metadata", "artwork", "edit", "cancel", "pause", "update", "install_library"}}]}`. `edit`: games can be added and changed through `/v1/manage/providers`. `cancel`, `pause` (pause and resume), `update` and `install_library` (install `{"library"}`) say which download actions the provider supports, so clients can grey out the others. |
-| `GET /v1/games` | token | `{"games": [...], "total": n}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `played=true\|false` (has `last_played` or play time), `state=...` (repeatable, any of them, e.g. `state=update_required`), `favorite=true\|false`, `hidden=true\|false` (hidden games are listed unless `hidden=false`), `sort=name\|recent\|playtime\|size\|updated` (`recent`: last played first, never played last; `updated`: last installed or updated first), `limit=n` (after sorting; `total` counts the games before it), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
+| `GET /v1/games` | token | `{"games": [...], "total": n}` from every provider, sorted by name. Query: `provider=steam`, `installed=true\|false`, `category=...` and `tag=...` (repeatable, all must match), `q=` (name contains), `played=true\|false` (has `last_played` or play time), `state=...` (repeatable, any of them, e.g. `state=update_required`), `favorite=true\|false`, `hidden=true\|false` (hidden games are listed unless `hidden=false`), `kind=game\|shortcut\|all` (default `game`: [shortcuts](#shortcuts) are left out), `sort=name\|recent\|playtime\|size\|updated` (`recent`: last played first, never played last; `updated`: last installed or updated first), `limit=n` (after sorting; `total` counts the games before it), `refresh=true` (re-query owned games, rescan). Artwork not yet fetched from SteamGridDB is queued (`artwork.updated` event). |
+| `GET /v1/shortcuts` | token | `{"shortcuts": [...]}`: the [shortcuts](#shortcuts) (`desktop`, `steam-bigpicture`), games with `"kind": "shortcut"`, sorted by name. |
 | `GET /v1/categories` | token | `{"categories": [{"name", "count"}], "tags": [...]}` for the games matching the same query as `/v1/games`, most used first. |
 | `GET /v1/games/{provider}/{id}` | token | One game with `details` (metadata) and resolved artwork. Query: `lang=fr` (else `Accept-Language`, else `--language`), `details=false`. |
 | `POST /v1/games/{provider}/{id}/install` | token | `202` with a download. Optional body `{"library": "<path from /v1/system libraries>"}` (providers with `install_library` only, otherwise `501 not_supported`; `400 unknown_library`). `409 already_installed`, `503 provider_unavailable` when the client cannot be reached. Idempotent while pending. |
@@ -376,6 +391,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `pair_cancel` | `DELETE /v1/pair/{id}`. |
 | `sunshine_pairing` | Present only while Sunshine's certificate is served and its paired clients can be read: client-certificate authentication, `GET /v1/me`, `tls_source`, `409 sunshine_paired` on `DELETE /v1/pair`. See [Sunshine pairing](#sunshine-pairing). |
 | `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
+| `shortcuts` | Built-in `system` provider with the `desktop` and `steam-bigpicture` shortcuts, `kind` on games, `GET /v1/shortcuts`, `/v1/games` `kind` filter. See [Shortcuts](#shortcuts). |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
 ```json
@@ -411,7 +427,7 @@ A game:
 
 ```json
 {
-  "provider": "steam", "id": "1145360", "name": "Hades", "steam_appid": 1145360,
+  "provider": "steam", "id": "1145360", "name": "Hades", "kind": "game", "steam_appid": 1145360,
   "installed": false, "owned": true, "state": "downloading", "running": false,
   "size_on_disk": 2147483648, "install_dir": "/mnt/games/SteamLibrary/steamapps/common/Hades",
   "library": "/mnt/games/SteamLibrary", "build_id": "16012345",
@@ -542,6 +558,7 @@ internal/provider     Provider interface, capabilities, model, registry, launch 
 internal/steam        Steam provider: libraries, manifests, owned games, appinfo, launchers, tracker, launch plans, store metadata, categories and tags
 internal/custom       declarative providers: definitions, folder scan, manual games, Steam shortcut artwork, manager
 internal/lichii       Lichii provider type: detection, defaults, play time, status
+internal/shortcuts    built-in "system" provider: desktop and Steam Big Picture shortcuts
 internal/mcp          MCP server (JSON-RPC, Streamable HTTP) and its tools
 internal/session      launch/stop: session manager, control socket, runner, process finders
 internal/activity     play history of the sessions (activity.json)

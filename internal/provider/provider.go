@@ -197,10 +197,21 @@ type Progress struct {
 }
 
 // Game is one entry of the merged library.
+// Kinds of Game.
+const (
+	KindGame = "game"
+	// KindShortcut is something to launch that is not a game (the desktop,
+	// Steam Big Picture): left out of game lists and play statistics.
+	KindShortcut = "shortcut"
+)
+
 type Game struct {
-	Provider        string     `json:"provider"`
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
+	Provider string `json:"provider"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	// Kind is KindGame or KindShortcut (set by the registry; clients treat a
+	// missing kind as a game).
+	Kind            string     `json:"kind,omitempty"`
 	Installed       bool       `json:"installed"`
 	Owned           bool       `json:"owned"`
 	State           State      `json:"state"`
