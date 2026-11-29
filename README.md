@@ -131,6 +131,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--listen` | `:47900` | HTTPS address (clear of Sunshine's 47984-48010). |
 | `--data-dir` | user config dir + `/sunlight` (`/data` in Docker) | Certificate, `state.json` (server id, paired clients, hashed tokens), `activity.json` (play history), `marks.json` (favorites and hidden games), `admin.json`, `web.json` (hashed web UI password), `mcp.json` (hashed MCP tokens), `settings.json` (service keys set in the web UI, mode 0600), `providers/` (custom provider definitions), `cache/`. |
 | `--name` | host name | Name shown in Moonshine and mDNS. |
+| `--steam` | `true` | Steam provider: Steam games and the Big Picture shortcut. `false` runs without it (custom providers and the desktop shortcut only). Without `--steam-root`, a PC where no Steam installation is found also runs without it, with a warning. |
 | `--steam-root` | auto | Steam root (the folder containing `steamapps`). |
 | `--steam-api-key` / `--steam-api-key-file` | | Steam Web API key ([get one](https://steamcommunity.com/dev/apikey)). Enables the complete owned list. |
 | `--steam-id` | last login | SteamID64 used with the Web API and to pick the local user. |
@@ -198,7 +199,7 @@ The built-in `system` provider lists two shortcuts, launched and stopped like ga
 | id | Name | What `sunlight launch` does |
 | --- | --- | --- |
 | `desktop` | `Bureau` / `Desktop` (French or not, from `--language`) | Starts nothing: the stream shows the desktop. The runner waits until Sunshine ends the stream or a stop is requested. Always listed. |
-| `steam-bigpicture` | `Steam Big Picture` | Runs `steam steam://open/bigpicture` (`steam.exe` on Windows; the command of launch plans, detached so a `steam` that becomes the client is never killed) and waits the same way. At the end it runs `steam steam://close/bigpicture`: Big Picture closes, Steam keeps running. Listed with the Steam provider. |
+| `steam-bigpicture` | `Steam Big Picture` | Runs `steam steam://open/bigpicture` (`steam.exe` on Windows; the command of launch plans, detached so a `steam` that becomes the client is never killed) and waits the same way. At the end it runs `steam steam://close/bigpicture`: Big Picture closes, Steam keeps running. Listed only with the Steam provider: Steam installation found and `--steam` not `false`. |
 
 Shortcuts are games with `"kind": "shortcut"` (games have `"kind": "game"`; clients treat a missing kind as a game). `/v1/games` leaves them out unless `kind=shortcut` or `kind=all` is given, and `GET /v1/shortcuts` lists them. Their sessions, events (`game.starting`, `game.started`, `game.stopped`) and `/v1/activity` entries work as for games, but they stay out of the play statistics: no `last_played`, `playtime_minutes` or `activity` on the shortcut, so `sort=recent` and `sort=playtime` are not affected. They get no SteamGridDB artwork or IGDB metadata (a search for "Desktop" would only find unrelated games). An orphaned Big Picture session stopped by the server is closed by opening `steam://close/bigpicture` through the server's Steam launcher (`--launcher`: exec or agent); the agent allows `steam://open/bigpicture` and `steam://close/bigpicture` next to install and uninstall.
 

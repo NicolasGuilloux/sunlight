@@ -50,6 +50,7 @@ type serveConfig struct {
 	DataDir         string
 	Name            string
 	LogLevel        string
+	Steam           bool
 	SteamRoot       string
 	SteamAPIKey     string
 	SteamID         string
@@ -91,6 +92,7 @@ func parseServe(args []string) (serveConfig, error) {
 	f.String(&c.DataDir, "data-dir", defaultDataDir(), "directory for the certificate, tokens and admin file")
 	f.String(&c.Name, "name", host, "name shown to Moonshine")
 	f.String(&c.LogLevel, "log-level", "info", "debug, info, warn or error")
+	f.Bool(&c.Steam, "steam", true, "Steam provider: Steam games and the Big Picture shortcut (also off when no Steam installation is found)")
 	f.String(&c.SteamRoot, "steam-root", "", "Steam root directory (auto-detected when empty)")
 	readKey := f.Secret(&c.SteamAPIKey, "steam-api-key", "Steam Web API key, enables the complete owned games list")
 	f.String(&c.SteamID, "steam-id", "", "SteamID64 of the account (default: most recent login on this PC)")
@@ -159,7 +161,7 @@ func (c serveConfig) settings(store *settings.Store) map[string]any {
 	}
 	return map[string]any{
 		"listen": c.Listen, "data_dir": c.DataDir, "name": c.Name, "log_level": c.LogLevel,
-		"steam_root": c.SteamRoot, "steam_api_key": set(c.SteamAPIKey), "steam_id": c.SteamID,
+		"steam": c.Steam, "steam_root": c.SteamRoot, "steam_api_key": set(c.SteamAPIKey), "steam_id": c.SteamID,
 		"path_map": c.PathMap, "launcher": c.Launcher, "steam_cmd": c.SteamCmd, "agent_socket": c.AgentSocket,
 		"confirm_cmd": c.ConfirmCmd, "confirm_delay": c.ConfirmDelay.String(), "allow_cidr": c.AllowCIDR,
 		"allow_any": c.AllowAny, "mdns": c.MDNS, "sunshine_state": c.SunshineState, "sunshine_config": c.SunshineConfig, "tls_from_sunshine": c.TLSFromSunshine, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp,
@@ -222,41 +224,58 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	}
 
 	broker := events.NewBroker()
-	launcher, err := steam.NewLauncher(steam.LauncherConfig{
-		Mode:         cfg.Launcher,
-		Root:         cfg.SteamRoot,
-		SteamCmd:     cfg.SteamCmd,
-		Pipe:         cfg.SteamPipe,
-		AgentSocket:  cfg.AgentSocket,
-		ConfirmCmd:   cfg.ConfirmCmd,
-		ConfirmDelay: cfg.ConfirmDelay,
-		Log:          log,
-	})
-	if err != nil {
-		return err
-	}
 	webCache := &cache.Dir{Path: filepath.Join(cfg.DataDir, "cache")}
-	st, err := steam.New(steam.Config{
-		Root:       cfg.SteamRoot,
-		PathMap:    pm,
-		WebAPIKey:  cfg.SteamAPIKey,
-		SteamID64:  cfg.SteamID,
-		Launcher:   launcher,
-		Events:     broker,
-		Log:        log,
-		ClientCmd:  cfg.SteamCmd,
-		LaunchArgs: cfg.SteamLaunchArgs,
-		Cache:      webCache,
-		Language:   cfg.Language,
-	})
+	steamRoot, err := detectSteam(cfg.Steam, cfg.SteamRoot)
 	if err != nil {
 		return err
 	}
-	log.Info("steam found", "root", st.Root(), "launcher", launcher.Name(), "web_api", cfg.SteamAPIKey != "")
+	var (
+		st       *steam.Provider // nil without Steam
+		launcher steam.Launcher
+	)
+	providers := []provider.Provider{}
+	if steamRoot != "" {
+		launcher, err = steam.NewLauncher(steam.LauncherConfig{
+			Mode:         cfg.Launcher,
+			Root:         steamRoot,
+			SteamCmd:     cfg.SteamCmd,
+			Pipe:         cfg.SteamPipe,
+			AgentSocket:  cfg.AgentSocket,
+			ConfirmCmd:   cfg.ConfirmCmd,
+			ConfirmDelay: cfg.ConfirmDelay,
+			Log:          log,
+		})
+		if err != nil {
+			return err
+		}
+		st, err = steam.New(steam.Config{
+			Root:       steamRoot,
+			PathMap:    pm,
+			WebAPIKey:  cfg.SteamAPIKey,
+			SteamID64:  cfg.SteamID,
+			Launcher:   launcher,
+			Events:     broker,
+			Log:        log,
+			ClientCmd:  cfg.SteamCmd,
+			LaunchArgs: cfg.SteamLaunchArgs,
+			Cache:      webCache,
+			Language:   cfg.Language,
+		})
+		if err != nil {
+			return err
+		}
+		providers = append(providers, st)
+		log.Info("steam found", "root", st.Root(), "launcher", launcher.Name(), "web_api", cfg.SteamAPIKey != "")
+	} else if cfg.Steam {
+		log.Warn("no Steam installation found: running without the Steam provider (set --steam-root, or --steam=false to silence this)")
+	} else {
+		log.Info("steam provider disabled (--steam=false)")
+	}
 
 	// Built-in shortcuts: the desktop, and Steam Big Picture with Steam.
-	system := shortcuts.New(shortcuts.Config{Language: cfg.Language, SteamCmd: st.ClientCmd()})
-	registry, err := provider.NewRegistry(st, system)
+	system := newShortcuts(cfg.Language, st)
+	providers = append(providers, system)
+	registry, err := provider.NewRegistry(providers...)
 	if err != nil {
 		return err
 	}
@@ -268,7 +287,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	customs := &custom.Manager{
 		Dir:      filepath.Join(cfg.DataDir, "providers"),
 		Registry: registry,
-		Env:      custom.Env{Home: home, SteamRoot: st.Root(), Log: log},
+		Env:      custom.Env{Home: home, SteamRoot: steamRoot, Log: log},
 		Types:    map[string]custom.Type{lichii.TypeName: lichii.Type()},
 		Reserved: func(id string) bool { return id == steam.ProviderID || id == shortcuts.ProviderID },
 		OnChange: func() { broker.Publish(events.LibraryChanged, nil) },
@@ -291,14 +310,16 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		v := store.Get()
 		return v.IGDBClientID, v.IGDBClientSecret
 	}}
+	var metaSources []metadata.Source
+	if st != nil { // Steam store details need the Steam provider's cache
+		metaSources = append(metaSources, &metadata.SteamStore{Details: func(ctx context.Context, appid uint32, lang string) (provider.Details, error) {
+			return st.Details(ctx, strconv.FormatUint(uint64(appid), 10), lang)
+		}})
+	}
+	metaSources = append(metaSources, igdb)
 	metaRes := &metadata.Resolver{
-		Sources: []metadata.Source{
-			&metadata.SteamStore{Details: func(ctx context.Context, appid uint32, lang string) (provider.Details, error) {
-				return st.Details(ctx, strconv.FormatUint(uint64(appid), 10), lang)
-			}},
-			igdb,
-		},
-		Cache: webCache, Events: broker, Log: log,
+		Sources: metaSources,
+		Cache:   webCache, Events: broker, Log: log,
 	}
 	registry.Metadata = metaRes
 	go metaRes.Run(ctx)
@@ -318,7 +339,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		Events:  broker,
 		Log:     log,
 		LocalStop: func(ctx context.Context, plan provider.LaunchPlan) (bool, error) {
-			if handled, found, err := shortcuts.StopOrphan(ctx, plan, launcher.Open); handled {
+			if handled, found, err := shortcuts.StopOrphan(ctx, plan, openURI(launcher)); handled {
 				return found, err
 			}
 			return runner.Stop(plan)
@@ -353,7 +374,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	}
 	// Sunshine pairing: serve Sunshine's certificate and accept the client
 	// certificates of the devices paired with it (files only read).
-	sunPaths, sunFound := sunshine.Locate(cfg.SunshineConfig, cfg.SunshineState, st.Root())
+	sunPaths, sunFound := sunshine.Locate(cfg.SunshineConfig, cfg.SunshineState, steamRoot)
 	var sunDevices *sunshine.Devices
 	if sunFound {
 		sunDevices = sunshine.OpenDevices(sunPaths.State, log)
@@ -370,7 +391,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		sunshineID = sunDevices.UniqueID()
 	}
 	if sunshineID == "" {
-		sunshineID = readSunshineID(cfg.SunshineState, st.Root())
+		sunshineID = readSunshineID(cfg.SunshineState, steamRoot)
 	}
 	if sunFound {
 		enabled := 0
@@ -667,4 +688,40 @@ func setupWeb(cfg serveConfig, log *slog.Logger) (*web.Auth, error) {
 			"password", pw)
 	}
 	return wa, nil
+}
+
+// detectSteam returns the Steam root to use, or "" to run without the Steam
+// provider: when it is disabled, or when no installation is found and no
+// --steam-root was given (an explicit --steam-root that is not a Steam root
+// is an error).
+func detectSteam(enabled bool, root string) (string, error) {
+	if !enabled {
+		return "", nil
+	}
+	found, err := steam.FindRoot(root)
+	if err != nil {
+		if root == "" && errors.Is(err, steam.ErrSteamNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return found, nil
+}
+
+// newShortcuts builds the "system" provider; Steam Big Picture is listed
+// only with the Steam provider (st nil: no Steam).
+func newShortcuts(language string, st *steam.Provider) *shortcuts.Provider {
+	cfg := shortcuts.Config{Language: language}
+	if st != nil {
+		cfg.SteamCmd = st.ClientCmd()
+	}
+	return shortcuts.New(cfg)
+}
+
+// openURI is the launcher's Open, or an error without Steam.
+func openURI(l steam.Launcher) func(context.Context, string) error {
+	if l == nil {
+		return func(context.Context, string) error { return errors.New("steam is not available") }
+	}
+	return l.Open
 }
