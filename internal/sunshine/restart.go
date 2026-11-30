@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Restarter restarts Sunshine (synchronously: Restart returns once the
@@ -19,7 +20,9 @@ type CommandRestarter struct{ Cmd string }
 func (c CommandRestarter) String() string { return c.Cmd }
 
 func (c CommandRestarter) Restart(ctx context.Context) error {
-	out, err := shellCommand(ctx, c.Cmd).CombinedOutput()
+	cmd := shellCommand(ctx, c.Cmd)
+	cmd.WaitDelay = 5 * time.Second // a child left holding the output pipes
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if len(msg) > 300 {

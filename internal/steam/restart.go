@@ -17,6 +17,14 @@ import (
 // manifest mode restarts the client once the stubs are written, when no
 // game or stream runs.
 
+// shutdownTimeout bounds `steam -shutdown`; pipeWaitDelay is how long its
+// output pipes may stay open after it exits or is killed (variables for
+// the tests).
+var (
+	shutdownTimeout = 30 * time.Second
+	pipeWaitDelay   = 5 * time.Second
+)
+
 // Restart timings (Config fields override them).
 const (
 	defaultRestartDelay = 5 * time.Second  // gathers installs requested together
@@ -142,7 +150,9 @@ func (s *Provider) SetBusy(f func() i18n.Text) {
 func (s *Provider) restartClient(ctx context.Context, down func()) error {
 	if s.cfg.RestartCmd != "" {
 		sh := shellCommand(s.cfg.RestartCmd)
-		out, err := exec.CommandContext(ctx, sh.Path, sh.Args[1:]...).CombinedOutput()
+		cmd := exec.CommandContext(ctx, sh.Path, sh.Args[1:]...)
+		cmd.WaitDelay = pipeWaitDelay
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%s: %v: %s", s.cfg.RestartCmd, err, out)
 		}
@@ -154,8 +164,13 @@ func (s *Provider) restartClient(ctx context.Context, down func()) error {
 	}
 	old := clientProcess(s.cfg.Root)
 	if old != 0 {
-		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		out, err := exec.CommandContext(sctx, s.cfg.ClientCmd, "-shutdown").CombinedOutput()
+		sctx, cancel := context.WithTimeout(ctx, shutdownTimeout)
+		cmd := exec.CommandContext(sctx, s.cfg.ClientCmd, "-shutdown")
+		// steam -shutdown can leave processes holding its output pipes:
+		// without WaitDelay, CombinedOutput then waits for them forever,
+		// past the timeout (seen on Mewenn, 2026-11-30: 93 minutes).
+		cmd.WaitDelay = pipeWaitDelay
+		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
 			return fmt.Errorf("%s -shutdown: %v: %s", s.cfg.ClientCmd, err, out)

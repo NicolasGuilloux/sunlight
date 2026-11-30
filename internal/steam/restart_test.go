@@ -223,3 +223,25 @@ func TestStubAttentionWaitsForTheClient(t *testing.T) {
 		t.Errorf("attention %+v", d)
 	}
 }
+
+// A `steam -shutdown` that never ends, or leaves a process holding its
+// output, must not block the restart past its timeout.
+func TestRestartClientShutdownHangs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script client")
+	}
+	cmd := filepath.Join(t.TempDir(), "steam")
+	os.WriteFile(cmd, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755)
+	origProc, origTimeout, origDelay := clientProcess, shutdownTimeout, pipeWaitDelay
+	clientProcess = func(string) int { return 100 }
+	shutdownTimeout, pipeWaitDelay = 100*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { clientProcess, shutdownTimeout, pipeWaitDelay = origProc, origTimeout, origDelay })
+	s := &Provider{cfg: Config{ClientCmd: cmd, ClientBackTimeout: time.Second}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	start := time.Now()
+	if err := s.restartClient(context.Background(), nil); err == nil {
+		t.Error("hung shutdown accepted")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("restart blocked %s", took)
+	}
+}
