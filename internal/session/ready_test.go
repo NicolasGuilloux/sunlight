@@ -281,7 +281,10 @@ func TestReadyProbeDelay(t *testing.T) {
 	p := plan(provider.ReadyConfig{Probes: []provider.ReadyProbe{{Type: "log", Path: path, Pattern: `Scene loaded`, DelayMS: 300}}})
 	w := startWatch(readyRunner(&fakeDisplay{}), p, []int{200}, 5*time.Second)
 	close(w.started)
-	os.WriteFile(path, []byte("Scene loaded\n"), 0o644)
+	w.none(t, 100*time.Millisecond) // the probe took the file's end
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("Scene loaded\n")
+	f.Close()
 	start := time.Now()
 	r := w.report(t, 2*time.Second)
 	if r.reason != ReadyLog || !r.det.Probes[0].Matched {
