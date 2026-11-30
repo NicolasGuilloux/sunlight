@@ -76,6 +76,7 @@ type serveConfig struct {
 	ReadyTimeout    time.Duration
 	SteamLaunchArgs string
 	SteamLibInstall string
+	SteamUninstall  string
 	SteamRestartCmd string
 	SGDBKey         string
 	IGDBClientID    string
@@ -120,6 +121,7 @@ func parseServe(args []string) (serveConfig, error) {
 	f.String(&c.SunshineApp, "sunshine-app", "Sunlight", "name of the Sunshine app whose command is `sunlight launch` (returned to Moonshine)")
 	f.Duration(&c.ReadyTimeout, "ready-timeout", session.DefaultReadyTimeout, "how long ready detection waits for a launched game before giving up (game.ready reason timeout); a game's ready.timeout_seconds wins")
 	f.String(&c.SteamLibInstall, "steam-library-install", steam.LibraryInstallOff, "how a Steam install goes into a chosen library: off (Steam's own dialog on the PC) or manifest (stub manifest, then a Steam client restart once no game runs; enables the library prompt and install_library)")
+	f.String(&c.SteamUninstall, "steam-uninstall", steam.UninstallAuto, "how a Steam uninstall (and the cancel of a download) happens: dialog (steam://uninstall, Steam asks on the PC), restart (Sunlight removes the game while it restarts the Steam client once no game or stream runs, no dialog) or auto (restart with --steam-library-install manifest, else dialog)")
 	f.String(&c.SteamRestartCmd, "steam-restart-cmd", "", "shell command restarting the Steam client for --steam-library-install manifest (default: steam -shutdown, then wait for the client to come back, else steam -silent)")
 	f.String(&c.SteamLaunchArgs, "steam-launch-args", "", "arguments added to every Steam game launch, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
 	readSGDB := f.Secret(&c.SGDBKey, "steamgriddb-api-key", "SteamGridDB API key, enables SteamGridDB artwork for every provider")
@@ -174,7 +176,7 @@ func (c serveConfig) settings(store *settings.Store) map[string]any {
 		"path_map": c.PathMap, "launcher": c.Launcher, "steam_cmd": c.SteamCmd, "agent_socket": c.AgentSocket,
 		"confirm_cmd": c.ConfirmCmd, "confirm_delay": c.ConfirmDelay.String(), "allow_cidr": c.AllowCIDR,
 		"allow_any": c.AllowAny, "mdns": c.MDNS, "sunshine_state": c.SunshineState, "sunshine_config": c.SunshineConfig, "tls_from_sunshine": c.TLSFromSunshine, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp, "ready_timeout": c.ReadyTimeout.String(),
-		"steam_launch_args": c.SteamLaunchArgs, "steam_library_install": c.SteamLibInstall, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
+		"steam_launch_args": c.SteamLaunchArgs, "steam_library_install": c.SteamLibInstall, "steam_uninstall": c.SteamUninstall, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
 		"igdb":           set(store.Get().IGDBClientID),
 		"artwork_prefer": c.ArtworkPrefer, "language": c.Language, "web": c.Web, "log_file": c.LogFile, "mcp": c.MCP, "mcp_listen": c.MCPListen,
 	}
@@ -268,6 +270,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 			ClientCmd:      cfg.SteamCmd,
 			LaunchArgs:     cfg.SteamLaunchArgs,
 			LibraryInstall: cfg.SteamLibInstall,
+			Uninstall:      cfg.SteamUninstall,
 			RestartCmd:     cfg.SteamRestartCmd,
 			Cache:          webCache,
 			Language:       cfg.Language,

@@ -2,11 +2,13 @@ package steam
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,6 +103,11 @@ type request struct {
 	hold      bool
 	holdHint  string
 	restarted bool
+	// remove: an uninstall (or the cancel of a download) done by removing
+	// the app's manifest and files while the client restarts, instead of
+	// steam://uninstall and its dialog; manifest is the app as it was.
+	remove   bool
+	manifest AppManifest
 }
 
 // stubPending reports whether req's stub manifest is still the one
@@ -514,29 +521,44 @@ func (t *Tracker) RequestStub(appid uint32, name, path string, mod time.Time, si
 	return t.requestDownload(req)
 }
 
-// HoldStubs marks the stub requests that still need a client restart
-// (not taken over, no restart for them yet) as waiting for it (no expiry
-// meanwhile, hint shown) and returns their app ids. restarting records
-// that the restart happens now: they will not need another.
-func (t *Tracker) HoldStubs(hint string, restarting bool) []uint32 {
+// HoldRestart marks the requests that still need a client restart as
+// waiting for it (no expiry meanwhile, hint shown) and returns their app
+// ids: stub installs not taken over and removals, each without a restart
+// for them yet. reason says why the restart waits ("" when it happens now:
+// restarting records it, they will not need another).
+func (t *Tracker) HoldRestart(reason string, restarting bool) (installs, removals []uint32) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.defaults()
-	var ids []uint32
 	for id, req := range t.requests {
-		if req.uninstall || req.stubPath == "" || req.restarted || !req.stubPending() {
+		switch {
+		case req.restarted:
+			continue
+		case req.remove:
+			req.holdHint = hintRemoving
+			if !restarting {
+				req.holdHint = fmt.Sprintf(hintRemoveWaiting, reason)
+			}
+			removals = append(removals, id)
+		case !req.uninstall && req.stubPath != "" && req.stubPending():
+			req.holdHint = hintRestarting
+			if !restarting {
+				req.holdHint = fmt.Sprintf(hintRestartWaiting, reason)
+			}
+			installs = append(installs, id)
+		default:
 			continue
 		}
-		req.hold, req.holdHint, req.restarted = true, hint, restarting
-		ids = append(ids, id)
+		req.hold, req.restarted = true, restarting
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	return ids
+	sort.Slice(installs, func(i, j int) bool { return installs[i] < installs[j] })
+	sort.Slice(removals, func(i, j int) bool { return removals[i] < removals[j] })
+	return installs, removals
 }
 
-// ReleaseStubs ends the wait of HoldStubs: expiry and attention count from
-// now.
-func (t *Tracker) ReleaseStubs() {
+// ReleaseHolds ends the wait of HoldRestart: expiry and attention count
+// from now.
+func (t *Tracker) ReleaseHolds() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -544,6 +566,56 @@ func (t *Tracker) ReleaseStubs() {
 		if req.hold {
 			req.hold, req.holdHint, req.at, req.attention = false, "", now, false
 		}
+	}
+}
+
+// RequestRemoval records an uninstall (cancel: of a download) done by
+// removing m's manifest and files during a client restart.
+func (t *Tracker) RequestRemoval(m AppManifest, cancel bool) provider.Download {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.defaults()
+	req := &request{appid: m.AppID, name: m.Name, uninstall: true, cancel: cancel, at: t.now(), remove: true, manifest: m}
+	t.requests[m.AppID] = req
+	if a := t.apps[m.AppID]; a != nil {
+		return t.download(a)
+	}
+	return t.requestDownload(req)
+}
+
+// removal returns the manifest of a pending removal of appid, and whether
+// another app of the same library uses the same install folder (then it
+// is kept).
+func (t *Tracker) removal(appid uint32) (m AppManifest, shared, ok bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	req := t.requests[appid]
+	if req == nil || !req.remove {
+		return AppManifest{}, false, false
+	}
+	m = req.manifest
+	for id, a := range t.apps {
+		if id != appid && a.m.Library == m.Library && strings.EqualFold(a.m.InstallDir, m.InstallDir) {
+			shared = true
+		}
+	}
+	return m, shared, true
+}
+
+// removing reports whether a removal of appid waits for its restart.
+func (t *Tracker) removing(appid uint32) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	req := t.requests[appid]
+	return req != nil && req.remove
+}
+
+// dropRemoval forgets a removal that could not be done: the game stays.
+func (t *Tracker) dropRemoval(appid uint32) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if req := t.requests[appid]; req != nil && req.remove {
+		delete(t.requests, appid)
 	}
 }
 

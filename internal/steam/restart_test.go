@@ -159,7 +159,7 @@ func TestRestartClientSupervised(t *testing.T) {
 	f := newFakeClient(t)
 	f.back.Store(true) // steam-headless restarts the client itself
 	s := &Provider{cfg: Config{ClientCmd: f.cmd, ClientBackTimeout: time.Second}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	if err := s.restartClient(context.Background()); err != nil {
+	if err := s.restartClient(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.args(); got != "-shutdown\n" {
@@ -170,7 +170,7 @@ func TestRestartClientSupervised(t *testing.T) {
 func TestRestartClientStartsIt(t *testing.T) {
 	f := newFakeClient(t)
 	s := &Provider{cfg: Config{ClientCmd: f.cmd, ClientBackTimeout: 30 * time.Millisecond}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	if err := s.restartClient(context.Background()); err != nil {
+	if err := s.restartClient(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 200 && !strings.Contains(f.args(), "-silent"); i++ {
@@ -187,14 +187,14 @@ func TestRestartCmd(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "ran")
 	s := &Provider{cfg: Config{RestartCmd: "echo restarted > '" + out + "'"}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	if err := s.restartClient(context.Background()); err != nil {
+	if err := s.restartClient(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(out); string(b) != "restarted\n" {
 		t.Errorf("restart command output %q", b)
 	}
 	s.cfg.RestartCmd = "exit 3"
-	if err := s.restartClient(context.Background()); err == nil {
+	if err := s.restartClient(context.Background(), nil); err == nil {
 		t.Error("failing restart command accepted")
 	}
 }

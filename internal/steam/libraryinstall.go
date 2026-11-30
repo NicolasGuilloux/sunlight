@@ -98,6 +98,9 @@ func (s *Provider) InstallTo(ctx context.Context, id, library string) (provider.
 		// update_required: the game has a library already.
 		return s.requestInstall(ctx, appid, a.Manifest.Name)
 	}
+	if s.tracker.removing(appid) {
+		return provider.Download{}, errRemoving
+	}
 	if d, ok := s.tracker.Pending(appid); ok && d.State != provider.StateUninstalling {
 		return d, nil
 	}

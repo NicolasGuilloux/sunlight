@@ -118,13 +118,16 @@ func newLibEnv(t *testing.T, mode string) *libEnv {
 	pm := prompt.NewManager(b, "fr", nil)
 	s.SetPrompter(pm)
 	e := &libEnv{s: s, l: l, in: in, prompts: pm, evs: evs}
-	s.restart = func(context.Context) error {
+	s.restart = func(_ context.Context, down func()) error {
 		e.restarts.Add(1)
 		if g := e.gate.Swap(nil); g != nil {
 			<-*g // held by the test
 		}
 		if e.failNext.Swap(false) {
 			return errors.New("restart failed")
+		}
+		if down != nil {
+			down()
 		}
 		return nil
 	}

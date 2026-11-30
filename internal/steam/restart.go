@@ -26,6 +26,8 @@ const (
 	hintRestartWaiting = "Steam restarts to start the install as soon as no game or stream is running (%s)."
 	hintRestarting     = "Restarting Steam to start the install."
 	hintStubAttention  = "Steam has not picked up the install yet."
+	hintRemoveWaiting  = "Steam restarts to remove the game, without its dialog, as soon as no game or stream is running (%s)."
+	hintRemoving       = "Restarting Steam to remove the game."
 )
 
 // scheduleRestart restarts the client in the background once the stub
@@ -56,7 +58,8 @@ func (s *Provider) restartLoop() {
 }
 
 // restartOnce waits until the client may restart, then restarts it if a
-// stub is still waiting for it.
+// stub or a removal is still waiting for it. Removals happen while the
+// client is down.
 func (s *Provider) restartOnce() {
 	delay, poll := s.cfg.RestartDelay, s.cfg.RestartPoll
 	if delay == 0 {
@@ -72,7 +75,7 @@ func (s *Provider) restartOnce() {
 		if reason == "" {
 			break
 		}
-		if len(s.tracker.HoldStubs(fmt.Sprintf(hintRestartWaiting, reason), false)) == 0 {
+		if installs, removals := s.tracker.HoldRestart(reason, false); len(installs)+len(removals) == 0 {
 			return // cancelled meanwhile
 		}
 		if reason != logged {
@@ -81,23 +84,34 @@ func (s *Provider) restartOnce() {
 		}
 		time.Sleep(poll)
 	}
-	ids := s.tracker.HoldStubs(hintRestarting, true)
-	if len(ids) == 0 {
+	installs, removals := s.tracker.HoldRestart("", true)
+	if len(installs)+len(removals) == 0 {
 		return // taken over, cancelled, or covered by the previous restart
 	}
-	s.log.Info("restarting the steam client to start installs into chosen libraries", "apps", ids)
+	s.log.Info("restarting the steam client", "installs", installs, "removals", removals)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	start := time.Now()
-	err := s.restart(ctx)
+	removed := false
+	err := s.restart(ctx, func() {
+		removed = true
+		s.removeApps(removals)
+	})
 	// From now on the requests expire as usual if the client does not take
 	// the stubs over.
-	s.tracker.ReleaseStubs()
+	s.tracker.ReleaseHolds()
 	if err != nil {
 		s.log.Warn("steam client restart failed", "err", err.Error())
-		return
 	}
-	s.log.Info("steam client restarted", "took", time.Since(start).Round(time.Second).String())
+	if !removed {
+		for _, id := range removals { // the client never went down: nothing removed
+			s.log.Warn("steam uninstall not done: the client did not restart", "appid", id)
+			s.tracker.dropRemoval(id)
+		}
+	}
+	if err == nil {
+		s.log.Info("steam client restarted", "took", time.Since(start).Round(time.Second).String())
+	}
 }
 
 // busy says why the client must not restart now ("" when it may): a
@@ -128,7 +142,9 @@ func (s *Provider) SetBusy(f func() string) {
 // else `<client> -shutdown`, then wait for the client to come back (a
 // supervisor such as steam-headless' restarts it), and start it with
 // `<client> -silent` if it does not.
-func (s *Provider) restartClient(ctx context.Context) error {
+// down, when set, runs while the client is stopped (after it wrote its
+// manifests, before it starts again); never with Config.RestartCmd.
+func (s *Provider) restartClient(ctx context.Context, down func()) error {
 	if s.cfg.RestartCmd != "" {
 		sh := shellCommand(s.cfg.RestartCmd)
 		out, err := exec.CommandContext(ctx, sh.Path, sh.Args[1:]...).CombinedOutput()
@@ -152,6 +168,9 @@ func (s *Provider) restartClient(ctx context.Context) error {
 		if !waitClient(ctx, back, func() bool { return clientProcess(s.cfg.Root) != old }) {
 			return fmt.Errorf("the steam client (pid %d) did not exit", old)
 		}
+	}
+	if down != nil {
+		down()
 	}
 	if waitClient(ctx, back, func() bool { p := clientProcess(s.cfg.Root); return p != 0 && p != old }) {
 		return nil

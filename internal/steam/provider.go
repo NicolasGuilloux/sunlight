@@ -79,6 +79,12 @@ type Config struct {
 	RestartDelay      time.Duration
 	RestartPoll       time.Duration
 	ClientBackTimeout time.Duration
+	// Uninstall is how an uninstall, and the cancel of a download, happen:
+	// UninstallDialog (steam://uninstall: Steam asks on the PC),
+	// UninstallRestart (the files are removed while the client restarts,
+	// no dialog) or UninstallAuto ("", default: restart with
+	// LibraryInstallManifest and no RestartCmd, else dialog).
+	Uninstall string
 }
 
 // Provider implements provider.Provider for Steam: listing, install,
@@ -107,8 +113,8 @@ type Provider struct {
 	rmu            sync.Mutex
 	restartPending bool
 	restartAgain   bool
-	restart        func(context.Context) error // restartClient; tests replace it
-	gameRunning    func(root string) uint32    // runningGame; tests replace it
+	restart        func(ctx context.Context, down func()) error // restartClient; tests replace it
+	gameRunning    func(root string) uint32                     // runningGame; tests replace it
 }
 
 // New creates the provider. The Steam root must exist.
@@ -150,6 +156,12 @@ func New(cfg Config) (*Provider, error) {
 	}
 	if err := ValidLibraryInstall(cfg.LibraryInstall); err != nil {
 		return nil, err
+	}
+	if err := ValidUninstall(cfg.Uninstall); err != nil {
+		return nil, err
+	}
+	if cfg.Uninstall == UninstallRestart && cfg.RestartCmd != "" {
+		return nil, errors.New("steam uninstall restart: Sunlight removes the files while it restarts the client itself; it cannot with a restart command")
 	}
 	s := &Provider{cfg: cfg, log: cfg.Log}
 	s.restart, s.gameRunning = s.restartClient, runningGame
@@ -424,6 +436,9 @@ func (s *Provider) Install(ctx context.Context, id string) (provider.Download, e
 		}
 		// update_required: steam://install also starts the update.
 	}
+	if s.tracker.removing(appid) {
+		return provider.Download{}, errRemoving
+	}
 	if d, ok := s.tracker.Pending(appid); ok && d.State != provider.StateUninstalling {
 		return d, nil
 	}
@@ -466,6 +481,14 @@ func (s *Provider) Uninstall(ctx context.Context, id string) error {
 	if a.Download != nil && a.State != provider.StatePaused && a.State != provider.StateQueued {
 		return provider.ErrBusy
 	}
+	if s.tracker.removing(appid) {
+		return nil // already uninstalling
+	}
+	if s.removesFiles() {
+		s.requestRemoval(a.Manifest, false)
+		s.cfg.Events.Publish(events.UninstallRequested, events.GameRef{Provider: ProviderID, ID: id, Name: a.Manifest.Name})
+		return nil
+	}
 	if err := s.cfg.Launcher.Open(ctx, UninstallURI(appid)); err != nil {
 		if errors.Is(err, ErrNoLauncher) {
 			return fmt.Errorf("%w: %v", provider.ErrUnavailable, err)
@@ -504,6 +527,9 @@ func (s *Provider) Cancel(ctx context.Context, id string) (provider.Download, er
 	}
 	if a.Manifest.Installed() {
 		return provider.Download{}, fmt.Errorf("%w: cancelling the update of an installed game would uninstall it; pause it in Steam instead", provider.ErrBusy)
+	}
+	if s.removesFiles() {
+		return s.requestRemoval(a.Manifest, true), nil
 	}
 	if err := s.cfg.Launcher.Open(ctx, UninstallURI(appid)); err != nil {
 		if errors.Is(err, ErrNoLauncher) {
