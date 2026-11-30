@@ -77,7 +77,10 @@ type env struct {
 	plan   *fakePlanner
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// newEnvWith is newEnv with a hook to set up the manager before it serves.
+func newEnvWith(t *testing.T, configure func(*Manager)) *env {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "sl") // short path: sun_path is ~104 bytes on macOS
 	if err != nil {
@@ -94,6 +97,9 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(cancelSub)
 	p := &fakePlanner{}
 	m := &Manager{Planner: p, Events: b, Log: quietLog(), StopTimeout: 5 * time.Second}
+	if configure != nil {
+		configure(m)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go m.Serve(ctx, ln)

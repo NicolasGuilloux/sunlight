@@ -71,3 +71,25 @@ func TestReadPPIDWithParensInComm(t *testing.T) {
 		t.Fatalf("ppid %d", got)
 	}
 }
+
+func TestProcessTree(t *testing.T) {
+	old := procRoot
+	procRoot = t.TempDir()
+	t.Cleanup(func() { procRoot = old })
+	stat := func(pid, ppid, pgrp int) {
+		dir := filepath.Join(procRoot, strconv.Itoa(pid))
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, "stat"),
+			[]byte(strconv.Itoa(pid)+" (a (b) c) S "+strconv.Itoa(ppid)+" "+strconv.Itoa(pgrp)+" 1 0 -1"), 0o644)
+	}
+	stat(1, 0, 1)
+	stat(500, 1, 500)   // the game, leading its group
+	stat(501, 500, 500) // AppImage runtime
+	stat(502, 501, 500) // emulator
+	stat(503, 502, 503) // child in a group of its own, still a descendant
+	stat(510, 1, 500)   // daemonized: reparented to init, same group
+	stat(600, 1, 600)   // unrelated
+	if got, want := processTree(500), []int{500, 501, 502, 503, 510}; !reflect.DeepEqual(got, want) {
+		t.Errorf("tree %v, want %v", got, want)
+	}
+}

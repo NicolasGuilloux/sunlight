@@ -46,6 +46,18 @@ type Session struct {
 	ExitCode  int                  `json:"exit_code,omitempty"`
 	Error     string               `json:"error,omitempty"`
 	Stream    provider.SunshineEnv `json:"stream"` // what Sunshine passed, without the raw vars
+	// Ready: the game is on screen (event game.ready), so clients can drop
+	// their loading screen. ReadyReason is one of the Ready* constants.
+	Ready       bool       `json:"ready"`
+	ReadyAt     *time.Time `json:"ready_at,omitempty"`
+	ReadyReason string     `json:"ready_reason,omitempty"`
+}
+
+// ReadyEvent is the payload of game.ready: the session, as in game.started,
+// plus the reason.
+type ReadyEvent struct {
+	Session
+	Reason string `json:"reason"`
 }
 
 // Pending is a launch requested through the API, waiting for Sunshine to
@@ -65,6 +77,9 @@ type session struct {
 	runner   *conn         // nil when orphaned
 	ended    chan struct{} // closed when the session is removed
 	stopOnce sync.Once
+	// readyTimer marks the session ready (timeout) when the runner never
+	// reports it (an older runner, or detection stuck).
+	readyTimer *time.Timer
 }
 
 // Manager tracks sessions and serves the control socket.
@@ -84,6 +99,12 @@ type Manager struct {
 	// OnEnd, when set, is called with every session that ended (play
 	// history), after game.stopped is published.
 	OnEnd func(Session)
+	// ReadyTimeout is the deadline of game.ready, counted from the launch
+	// (default DefaultReadyTimeout). Sent to the runner with the plan.
+	ReadyTimeout time.Duration
+	// readyGrace is how long after ReadyTimeout the server stops waiting
+	// for the runner's ready report (default 5 s; tests shorten it).
+	readyGrace time.Duration
 
 	once     sync.Once
 	mu       sync.Mutex
@@ -101,6 +122,12 @@ func (m *Manager) init() {
 		}
 		if m.StopTimeout == 0 {
 			m.StopTimeout = 30 * time.Second
+		}
+		if m.ReadyTimeout <= 0 {
+			m.ReadyTimeout = DefaultReadyTimeout
+		}
+		if m.readyGrace == 0 {
+			m.readyGrace = 5 * time.Second
 		}
 		m.sessions = map[string]*session{}
 	})
@@ -300,6 +327,9 @@ func (m *Manager) end(s *session, reason string, code int, errMsg string) {
 		return
 	}
 	delete(m.sessions, s.ID)
+	if s.readyTimer != nil {
+		s.readyTimer.Stop()
+	}
 	now := time.Now().UTC()
 	s.EndedAt, s.EndReason, s.ExitCode, s.Error = &now, reason, code, errMsg
 	snap := s.Session
@@ -310,6 +340,31 @@ func (m *Manager) end(s *session, reason string, code int, errMsg string) {
 	if m.OnEnd != nil {
 		m.OnEnd(snap)
 	}
+}
+
+// markReady records that the game of s is on screen and publishes
+// game.ready, once per session.
+func (m *Manager) markReady(s *session, reason string) {
+	switch reason {
+	case ReadyFullscreen, ReadyWindow, ReadyTimeout, ReadyImmediate:
+	default:
+		reason = ReadyTimeout // unknown report: the client shows the stream anyway
+	}
+	m.mu.Lock()
+	if _, ok := m.sessions[s.ID]; !ok || s.Ready {
+		m.mu.Unlock()
+		return
+	}
+	now := time.Now().UTC()
+	s.Ready, s.ReadyAt, s.ReadyReason = true, &now, reason
+	if s.readyTimer != nil {
+		s.readyTimer.Stop()
+	}
+	snap := s.Session
+	m.mu.Unlock()
+	m.Log.Info("game on screen", "provider", s.Provider, "id", s.GameID, "name", s.Name,
+		"reason", reason, "after", now.Sub(s.StartedAt).Round(100*time.Millisecond).String())
+	m.Events.Publish(events.GameReady, ReadyEvent{Session: snap, Reason: reason})
 }
 
 // ---------------------------------------------------------------------------
@@ -401,10 +456,13 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 	for _, old := range superseded {
 		m.end(old, "superseded", 0, "")
 	}
-	if err := c.send(Message{Type: MsgPlan, Plan: &plan, Session: s.ID}); err != nil {
+	if err := c.send(Message{Type: MsgPlan, Plan: &plan, Session: s.ID, ReadyTimeoutMS: m.ReadyTimeout.Milliseconds()}); err != nil {
 		m.end(s, "failed", 0, "runner went away before the plan")
 		return
 	}
+	m.mu.Lock()
+	s.readyTimer = time.AfterFunc(m.ReadyTimeout+m.readyGrace, func() { m.markReady(s, ReadyTimeout) })
+	m.mu.Unlock()
 	m.Log.Info("launching game", "provider", providerID, "id", id, "name", plan.Name,
 		"resolution", fmt.Sprintf("%dx%d@%d", env.Width, env.Height, env.FPS), "hdr", env.HDR, "session", s.ID)
 	m.Events.Publish(events.GameStarting, s.Session)
@@ -435,6 +493,8 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 			snap := s.Session
 			m.mu.Unlock()
 			m.Events.Publish(events.GameStarted, snap)
+		case MsgReady:
+			m.markReady(s, in.Reason)
 		case MsgEnded:
 			m.end(s, in.Reason, in.ExitCode, in.Error)
 			c.send(Message{Type: MsgOK})

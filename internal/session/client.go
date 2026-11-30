@@ -96,11 +96,15 @@ func (c Client) Launch(ctx context.Context, providerID, id string, vars map[stri
 		}
 	}()
 
-	res, runErr := r.Run(plan, func(pid int) {
+	res, runErr := r.RunReady(plan, func(pid int) {
 		if err := cn.send(Message{Type: MsgStarted, PID: pid, Session: reply.Session}); err != nil {
 			log.Warn("report start", "err", err)
 		}
-	}, stop)
+	}, func(reason string) {
+		if err := cn.send(Message{Type: MsgReady, Reason: reason, Session: reply.Session}); err != nil {
+			log.Debug("report ready", "err", err)
+		}
+	}, time.Duration(reply.ReadyTimeoutMS)*time.Millisecond, stop)
 	end := Message{Type: MsgEnded, Session: reply.Session, Reason: res.Reason, ExitCode: res.ExitCode}
 	if runErr != nil {
 		end.Reason, end.Error = "failed", runErr.Error()

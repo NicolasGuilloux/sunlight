@@ -10,6 +10,7 @@ See [COMPANION.md](COMPANION.md) for the design notes and the decisions taken fo
 
 - **Providers**: each source of games is a module that lists its games and declares what else it supports: launching (and so stopping), installing, metadata. Steam supports all of them. `GET /v1/providers` lists them with their capabilities. See [Providers](#providers).
 - Games start **through Sunshine**: a Sunshine app runs `sunlight launch`, which starts the game next to the display, follows it, and stops it when the stream is closed. Sunshine's stream parameters (client resolution, fps, HDR...) reach the provider, which can adapt the command line.
+- **Game ready signal**: `game.ready` says when the launched game is actually on screen (a full screen window, a settled game window, or a deadline), so clients can keep a loading screen over the stream while the desktop, Steam and launchers show. See [Game ready](#game-ready).
 - **Shortcuts**: stream the **desktop**, or **Steam Big Picture**, from the same launch flow as a game (built-in `system` provider). See [Shortcuts](#shortcuts).
 - **Prompts**: a provider can ask the user a question during an operation (which Steam library to install a game into), answered from any client, the web session or an AI assistant. See [Prompts](#prompts).
 - **Games added by hand** (a name and a command) and **custom providers**: a JSON definition scans folders of ROMs and starts each file with an emulator command. See [Manual games and custom providers](#manual-games-and-custom-providers).
@@ -153,6 +154,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--export-binary` | | Copy the executable to this path at startup. |
 | `--control-socket` | `<data-dir>/control.sock` (`/run/sunlight/control.sock` in Docker) | Unix socket where `sunlight launch` and `sunlight stop` reach the server. |
 | `--sunshine-app` | `Sunlight` | Name of the generic Sunshine app, returned by the launch endpoint. |
+| `--ready-timeout` | `45s` | How long `sunlight launch` waits for the game's window before sending `game.ready` anyway (reason `timeout`), counted from the launch. Sent to the runner with the launch plan. See [Game ready](#game-ready). |
 | `--steamgriddb-api-key` / `--steamgriddb-api-key-file` | | [SteamGridDB API key](https://www.steamgriddb.com/profile/preferences/api). Enables SteamGridDB artwork for every provider. Can also be set in the web UI (**Settings › Artwork and metadata**); a flag or environment value wins and cannot be changed there. |
 | `--igdb-client-id`, `--igdb-client-secret` / `--igdb-client-secret-file` | | Twitch application credentials for IGDB metadata. Can also be set in the web UI. |
 | `--artwork-prefer` | `steamgriddb` | When both exist, which artwork wins: `steamgriddb` or `provider` (Steam CDN). The other one fills the gaps. (`portrait_clean` only comes from SteamGridDB or a local file.) |
@@ -192,6 +194,17 @@ When the `Sunlight` app is missing from Sunshine (or runs another command), laun
 `/run/sunlight/sunlight` is the binary the sidecar exports into the volume shared with steam-headless, and `/run/sunlight/control.sock` the control socket it creates there (the CLI finds it on its own). On Windows, use the path of `sunlight.exe`; the socket is `%AppData%\sunlight\control.sock`, so run Sunshine's commands as the same user as the server. `auto-detach: false` keeps Sunshine from treating a quick exit as a detached launcher. `exit-timeout` gives the runner time to stop the game (it waits 10 s after the polite request before killing).
 
 How a Steam game is followed: `steam steam://rungameid/<appid>` returns at once, so the runner waits (up to 3 minutes) for the game processes. On Linux these are Steam's `reaper SteamLaunch AppId=<appid>` and its descendants, plus any process with `SteamAppId=<appid>` in its environment; on Windows, the registry value `HKCU\Software\Valve\Steam\Apps\<appid>\Running` and the processes whose executable is in the install folder. If the game is already running, the runner attaches to it. Stopping sends SIGTERM (Windows: `taskkill`, which closes the windows), then kills after 10 s. Whether a game starts fullscreen is the game's own setting; Steam has no generic switch.
+
+### Game ready
+
+`game.started` comes when the game's processes are found, long before the game shows: the stream still has the desktop, Steam's "launching" dialog, a launcher or a splash screen. So the runner also watches the windows of the game and reports when it is on screen. The server marks the session `ready` and sends `game.ready`; Moonshine keeps its loading screen over the stream until then.
+
+- **Which windows:** the top-level windows owned by the game's processes, the ones the runner already follows: the command's process tree for emulators and games added by hand (descendants and process group), the `reaper SteamLaunch` tree and the `SteamAppId` processes for Steam on Linux, the processes in the install folder on Windows.
+- **Reasons:** `fullscreen` when one of them covers the whole display and stays so for 750 ms (a splash that flashes by does not count); `window` when a visible game window (at least 160×120) stays 5 s without going full screen; `timeout` when nothing was seen within `--ready-timeout` (45 s), so the client shows the stream anyway; `immediate` for the desktop shortcut, which is on screen from the start. `steam-bigpicture` is ready when the window titled `Steam Big Picture Mode` is full screen.
+- **Linux:** the runner reads the X display it inherits from Sunshine (`DISPLAY`: `:0` for the Xwayland of the KDE steam-headless, `:55` for the Xorg one), with Sunlight's own X11 client: no `xprop`, `xdotool` or libX11 needed in the image. A window is full screen when its `_NET_WM_STATE` has `_NET_WM_STATE_FULLSCREEN`, or when it covers the root window (borderless). Windows come from the window manager's `_NET_CLIENT_LIST`, or from the root's children without one; the owner is `_NET_WM_PID` (set by SDL, GTK, Qt, Wine and Proton). The server can run in a sidecar without display access: only the runner, inside steam-headless, looks at windows.
+- **Windows:** the visible, not minimized top-level windows of the game's processes; full screen when one is the foreground window and covers its monitor (exclusive or borderless full screen).
+- **Best effort:** detection never fails nor delays a launch. Without a display (no `DISPLAY`, unsupported platform, X connection refused), the session becomes ready at the deadline; errors are logged at debug level. A game drawing in a native Wayland window (not through Xwayland) is not seen on Linux and ends as `timeout`. The checks stop once the session is ready or over. If the runner never reports (an older `sunlight launch`), the server marks the session ready (`timeout`) 5 s after the deadline.
+- `GET /v1/sessions` shows `ready`, `ready_at` and `ready_reason`, so a client that connects late or misses the event can poll. Sessions keep them in `game.stopped`.
 
 If the runner dies without reporting (killed), the session stays as `orphaned`: `sunlight stop` run where the game runs stops it, and the API can stop it when the server itself runs next to the game (Windows).
 
@@ -377,7 +390,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `POST\|DELETE /v1/games/{provider}/{id}/favorite` | token | Marks or unmarks a favorite, for every client of this PC: `200 {"provider", "id", "name", "favorite", "hidden"}`, event `marks.updated`. |
 | `POST\|DELETE /v1/games/{provider}/{id}/hidden` | token | Hides or shows a game, same answer and event. Hidden games stay in `/v1/games` with `"hidden": true`; filter them out with `hidden=false`. |
 | `GET /v1/activity` | token | `{"sessions": [...]}`: the play history, most recent first (sessions started with `sunlight launch` that lasted at least 30 s). Query: `provider=`, `id=` (with `provider`), `limit=` (default 50, at most the 200 kept). |
-| `GET /v1/sessions` | token | `{"sessions": [...], "pending": {...}}`: games started by `sunlight launch` and the queued launch. |
+| `GET /v1/sessions` | token | `{"sessions": [...], "pending": {...}}`: games started by `sunlight launch` and the queued launch. A session has `ready` (the game is on screen, see [Game ready](#game-ready)), with `ready_at` and `ready_reason` once true. |
 | `GET /v1/downloads` | token | `{"downloads": [...]}`: requested, queued, downloading, paused, uninstalling. A download the store client makes for another game (a Steam runtime installed before the game) has `"dependency": true` and `"dependency_of": "<game id>"` when known: show it under that game, or hide it. |
 | `GET /v1/events` | token | Server-Sent Events, see below. |
 | `GET /v1/games/{provider}/{id}/artwork/{kind}` | token | Local artwork of a custom game (`portrait`, `portrait_clean`, `hero`, `logo`, `header`, `icon`); games carry this URL instead of the file path. |
@@ -405,6 +418,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
 | `shortcuts` | Built-in `system` provider with the `desktop` and `steam-bigpicture` shortcuts, `kind` on games, `GET /v1/shortcuts`, `/v1/games` `kind` filter. See [Shortcuts](#shortcuts). |
 | `prompts` | `GET /v1/prompts`, `GET /v1/prompts/{id}`, `POST .../answer` and `.../cancel`, events `prompt.created` and `prompt.closed`, `prompts` in the SSE snapshot, `prompt_id` on downloads. See [Prompts](#prompts). |
+| `game_ready` | Event `game.ready`, `ready`, `ready_at` and `ready_reason` on sessions, `--ready-timeout`. See [Game ready](#game-ready). |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
 ```json
@@ -483,11 +497,12 @@ A session:
 
 ```json
 {"id": "40a478e645e7bc6f", "provider": "steam", "game_id": "570", "name": "Dota 2",
- "state": "running", "pid": 2037, "started_at": "...",
- "stream": {"app_name": "Sunlight", "width": 2560, "height": 1440, "fps": 120, "hdr": true}}
+ "state": "running", "pid": 2037, "started_at": "2026-11-30T20:10:00Z",
+ "stream": {"app_name": "Sunlight", "width": 2560, "height": 1440, "fps": 120, "hdr": true},
+ "ready": true, "ready_at": "2026-11-30T20:10:21Z", "ready_reason": "fullscreen"}
 ```
 
-Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`.
+Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`. `ready` is `false` until the game is on screen; `ready_at` and `ready_reason` (`fullscreen`, `window`, `timeout`, `immediate`) are omitted until then.
 
 Disk space (`GET /v1/libraries`):
 
@@ -530,6 +545,7 @@ Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game refere
 | `game.launch_requested` | Pending launch. |
 | `game.launch_cancelled` | Pending launch dropped by `DELETE .../launch`. |
 | `game.starting`, `game.started`, `game.stopping`, `game.stopped` | Session. |
+| `game.ready` | Session (as in `game.started`, now with `ready`, `ready_at`, `ready_reason`) plus `reason`: `fullscreen`, `window`, `timeout` or `immediate`. Sent once per session, after `game.started` except for `timeout` (a game whose processes take longer than the deadline to appear). Drop the loading screen. See [Game ready](#game-ready). |
 | `activity.updated` | `{provider, id, name, activity, session}`: a session that counts (30 s or more, exited or stopped) was added to the play history; `activity` is the game's new summary, `session` the history entry. |
 | `marks.updated` | `{provider, id, name, favorite, hidden}`: a client marked or unmarked a favorite, or hid or showed a game. |
 | `prompt.created` | `{prompt}`: a provider asks a question (the whole prompt object under `prompt`). |
@@ -602,6 +618,7 @@ Verified on steam-headless (2026-11-29, Hollow Knight: Silksong, 2.27 GB downloa
 - Artwork URLs for recent games, which may only exist under the newer `store_item_assets` paths.
 - Launching: the steam-headless Sunshine runs `/run/sunlight/sunlight launch` as the `default` user and reaches `/run/sunlight/control.sock`; `steam steam://rungameid/<appid>` and `steam -applaunch <appid> <args>` reach the running client; current Steam still starts games under `reaper SteamLaunch AppId=<appid>`; the time Proton games take to appear (3 minute limit).
 - Sunshine: SIGTERM to the runner when the user quits the app, `exit-timeout`, and the undo command after a natural exit.
+- Game ready: tested against Xvfb with and without a window manager (openbox), not yet on steam-headless' Xwayland (KWin): that the runner reaches `DISPLAY=:0` without `XAUTHORITY`, that `_NET_WM_PID` of Proton windows is in the reaper tree, and the window title of Big Picture. Windows detection (`EnumWindows`, foreground, monitor rect) is untested.
 - Steam collections: the current format of `cloud-storage-namespace-1.json` (tested on samples), and how fast the client writes it after a change.
 - Windows: the logon task (`schtasks`), the console closing with `--hide-console` and logs in `sunlight.log`; systemd user unit and linger on a desktop Linux.
 - Web UI: on a phone and through the self-signed certificate warning of each browser.
@@ -619,7 +636,7 @@ internal/lichii       Lichii provider type: detection, defaults, play time, stat
 internal/shortcuts    built-in "system" provider: desktop and Steam Big Picture shortcuts
 internal/prompt       questions providers ask during an operation: prompts, answers, expiry, events
 internal/mcp          MCP server (JSON-RPC, Streamable HTTP) and its tools
-internal/session      launch/stop: session manager, control socket, runner, process finders
+internal/session      launch/stop: session manager, control socket, runner, process finders, window detection (game ready)
 internal/activity     play history of the sessions (activity.json)
 internal/marks        favorite and hidden marks (marks.json)
 internal/overrides    SteamGridDB/IGDB games and artwork chosen per game (overrides.json)

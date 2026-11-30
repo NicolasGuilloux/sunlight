@@ -69,7 +69,8 @@ func TestShortcutsLaunchPlans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Watch.Kind != provider.WatchHold || len(plan.Command) != 0 || len(plan.StopCommand) != 0 || plan.Watch.CloseURI != "" {
+	if plan.Watch.Kind != provider.WatchHold || len(plan.Command) != 0 || len(plan.StopCommand) != 0 || plan.Watch.CloseURI != "" ||
+		!plan.Ready.Immediate || plan.Ready.WindowTitle != "" {
 		t.Errorf("desktop plan %+v", plan)
 	}
 	plan, err = p.LaunchPlan(ctx, BigPicture, provider.SunshineEnv{})
@@ -79,7 +80,8 @@ func TestShortcutsLaunchPlans(t *testing.T) {
 	if plan.Watch.Kind != provider.WatchHold || !plan.Detach || plan.Name != "Steam Big Picture" ||
 		!slices.Equal(plan.Command, []string{`C:\Program Files (x86)\Steam\steam.exe`, "steam://open/bigpicture"}) ||
 		!slices.Equal(plan.StopCommand, []string{`C:\Program Files (x86)\Steam\steam.exe`, "steam://close/bigpicture"}) ||
-		plan.Watch.CloseURI != "steam://close/bigpicture" {
+		plan.Watch.CloseURI != "steam://close/bigpicture" ||
+		plan.Ready.Immediate || plan.Ready.WindowTitle != "Steam Big Picture Mode" {
 		t.Errorf("big picture plan %+v", plan)
 	}
 }

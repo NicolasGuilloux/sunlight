@@ -30,6 +30,21 @@ type LaunchPlan struct {
 	// stream over), without waiting for it to exit.
 	StopCommand []string `json:"stop_command,omitempty"`
 	Watch       Watch    `json:"watch"`
+	// Ready says when the game counts as shown on the display (event
+	// game.ready). The zero value watches the windows of the game's
+	// processes.
+	Ready ReadyCheck `json:"ready,omitzero"`
+}
+
+// ReadyCheck tells the runner how to know that the game is on screen, so
+// clients can keep a loading screen over the stream until then.
+type ReadyCheck struct {
+	// Immediate: ready as soon as the session runs (the desktop).
+	Immediate bool `json:"immediate,omitempty"`
+	// WindowTitle also matches the windows of any process whose title
+	// contains it (case-insensitive): Steam Big Picture belongs to the Steam
+	// client, not to the session.
+	WindowTitle string `json:"window_title,omitempty"`
 }
 
 // WatchKind tells the runner how to know the game is running.

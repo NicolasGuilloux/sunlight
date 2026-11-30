@@ -30,6 +30,10 @@ const (
 	BigPicture = "steam-bigpicture"
 )
 
+// BigPictureWindowTitle is the title of Steam's Big Picture window (Linux
+// and Windows): the session is ready once that window fills the display.
+const BigPictureWindowTitle = "Steam Big Picture Mode"
+
 // Config sets up the provider.
 type Config struct {
 	// Language is the server's default language (ISO 639-1): the desktop is
@@ -118,11 +122,15 @@ func (p *Provider) LaunchPlan(ctx context.Context, id string, _ provider.Sunshin
 		Name:     g.Name,
 		Watch:    provider.Watch{Kind: provider.WatchHold},
 	}
+	if id == Desktop {
+		plan.Ready.Immediate = true // the stream shows the desktop already
+	}
 	if id == BigPicture {
 		plan.Command = []string{p.cfg.SteamCmd, steam.OpenBigPictureURI}
 		plan.StopCommand = []string{p.cfg.SteamCmd, steam.CloseBigPictureURI}
 		plan.Detach = true
 		plan.Watch.CloseURI = steam.CloseBigPictureURI
+		plan.Ready.WindowTitle = BigPictureWindowTitle
 	}
 	return plan, nil
 }

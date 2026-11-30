@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
@@ -25,8 +27,18 @@ type Runner struct {
 	// WatchSteam game counts as ended (default 3), so a launcher handing over
 	// to the game is not taken for an exit.
 	EndConfirm int
+	// ReadyTimeout is how long to wait for the game's window before
+	// reporting ReadyTimeout (default 45 s; the server's --ready-timeout,
+	// sent with the plan, wins).
+	ReadyTimeout time.Duration
+	// ReadyDebounce is how long a window must stay full screen (default
+	// 750 ms), ReadySettle how long a visible window must stay before a
+	// windowed game counts as ready (default 5 s), ReadyPoll the window
+	// check period (default 250 ms).
+	ReadyDebounce, ReadySettle, ReadyPoll time.Duration
 
-	finder finder // platform default when nil (tests replace it)
+	finder  finder          // platform default when nil (tests replace it)
+	windows WindowInspector // platform default when nil (tests replace it)
 }
 
 // Result says how a game ended.
@@ -58,10 +70,25 @@ func (r *Runner) defaults() {
 	if r.EndConfirm == 0 {
 		r.EndConfirm = 3
 	}
+	if r.ReadyTimeout == 0 {
+		r.ReadyTimeout = DefaultReadyTimeout
+	}
+	if r.ReadyDebounce == 0 {
+		r.ReadyDebounce = 750 * time.Millisecond
+	}
+	if r.ReadySettle == 0 {
+		r.ReadySettle = 5 * time.Second
+	}
+	if r.ReadyPoll == 0 {
+		r.ReadyPoll = 250 * time.Millisecond
+	}
 	if r.finder == nil {
 		r.finder = platformFinder{}
 	}
 }
+
+// DefaultReadyTimeout is the default deadline of game.ready.
+const DefaultReadyTimeout = 45 * time.Second
 
 // ErrStartTimeout means the game processes never appeared.
 var ErrStartTimeout = errors.New("the game did not start in time")
@@ -70,7 +97,56 @@ var ErrStartTimeout = errors.New("the game did not start in time")
 // closed, in which case it stops the game first. started is called once the
 // game runs, with a pid when one is known.
 func (r *Runner) Run(plan provider.LaunchPlan, started func(pid int), stop <-chan struct{}) (Result, error) {
+	return r.RunReady(plan, started, nil, 0, stop)
+}
+
+// RunReady is Run that also reports, once, when the game is on screen
+// (ready, with a Ready* reason), or ReadyTimeout after timeout (0: the
+// runner's ReadyTimeout). ready is never called after RunReady returns.
+func (r *Runner) RunReady(plan provider.LaunchPlan, started func(pid int), ready func(reason string), timeout time.Duration, stop <-chan struct{}) (Result, error) {
 	r.defaults()
+	if ready == nil {
+		return r.run(plan, started, stop)
+	}
+	if timeout <= 0 {
+		timeout = r.ReadyTimeout
+	}
+	var root atomic.Int64 // pid of a WatchProcess game
+	startedCh := make(chan struct{})
+	var startOnce sync.Once
+	onStarted := func(pid int) {
+		root.Store(int64(pid))
+		if started != nil {
+			started(pid)
+		}
+		startOnce.Do(func() { close(startedCh) })
+	}
+	pids := func() []int {
+		switch plan.Watch.Kind {
+		case provider.WatchSteam:
+			if _, p, err := r.finder.find(plan.Watch); err == nil {
+				return p
+			}
+		case provider.WatchProcess, "":
+			if pid := int(root.Load()); pid > 0 {
+				return processTree(pid)
+			}
+		}
+		return nil
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r.watchReady(readyWatch{plan: plan, pids: pids, started: startedCh, done: done, timeout: timeout, report: ready})
+	}()
+	defer wg.Wait()
+	defer close(done)
+	return r.run(plan, onStarted, stop)
+}
+
+func (r *Runner) run(plan provider.LaunchPlan, started func(pid int), stop <-chan struct{}) (Result, error) {
 	switch plan.Watch.Kind {
 	case provider.WatchSteam:
 		return r.runWatched(plan, started, stop)

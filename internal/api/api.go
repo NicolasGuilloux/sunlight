@@ -566,6 +566,7 @@ var Features = []string{
 	"pair_denied",      // GET /v1/pair/{id} error codes pair_denied, pair_expired, pair_not_found; SSE closed on revoke
 	"pair_cancel",      // DELETE /v1/pair/{id}
 	"shortcuts",        // built-in "system" provider (desktop, steam-bigpicture), game.kind, GET /v1/shortcuts, /v1/games kind filter
+	"game_ready",       // event game.ready {session..., reason}, sessions ready, ready_at, ready_reason
 	"steamgriddb_id",   // game.steamgriddb_id: the SteamGridDB game the artwork comes from (also igdb_id, chosen from the web UI)
 }
 
