@@ -70,6 +70,8 @@ type Message struct {
 	Error    string               `json:"error,omitempty"`
 	// ReadyTimeoutMS is the server's --ready-timeout, sent with the plan.
 	ReadyTimeoutMS int64 `json:"ready_timeout_ms,omitempty"`
+	// HideCursorMS is the server's --hide-idle-cursor, sent with the plan.
+	HideCursorMS int64 `json:"hide_cursor_ms,omitempty"`
 	// Detection is what the ready probes saw (MsgReady).
 	Detection *Detection `json:"detection,omitempty"`
 }

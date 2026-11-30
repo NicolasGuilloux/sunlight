@@ -33,6 +33,10 @@ type Runner struct {
 	// server's --ready-timeout, sent with the plan, win). ReadyPoll is the
 	// base check period of the ready probes (default 250 ms).
 	ReadyTimeout, ReadyPoll time.Duration
+	// HideIdleCursor, when positive, hides the X cursor while the game runs
+	// once the pointer has not moved for that long (display.HideIdleCursor).
+	// The server sends its --hide-idle-cursor with the plan.
+	HideIdleCursor time.Duration
 
 	// attention, when set, is told when the launch waits for an answer on
 	// the PC (code, detail) and when it no longer does ("", "").
@@ -40,6 +44,10 @@ type Runner struct {
 
 	finder  finder          // platform default when nil (tests replace it)
 	display display.Display // opened by the ready watcher when nil (tests replace it)
+	cursor  struct {        // the idle cursor hiding of the running game
+		stop chan struct{}
+		wg   sync.WaitGroup
+	}
 }
 
 // Result says how a game ended.
@@ -103,6 +111,10 @@ func (r *Runner) Run(plan provider.LaunchPlan, started func(pid int), stop <-cha
 // returns.
 func (r *Runner) RunReady(plan provider.LaunchPlan, started func(pid int), ready func(reason string, d Detection), timeout time.Duration, stop <-chan struct{}) (Result, error) {
 	r.defaults()
+	if r.HideIdleCursor > 0 && plan.Watch.Kind != provider.WatchHold {
+		started = r.withIdleCursor(started)
+		defer r.stopIdleCursor()
+	}
 	if ready == nil {
 		return r.run(plan, started, stop)
 	}
@@ -145,6 +157,36 @@ func (r *Runner) RunReady(plan provider.LaunchPlan, started func(pid int), ready
 	defer wg.Wait()
 	defer close(done)
 	return r.run(plan, onStarted, stop)
+}
+
+// hideIdleCursor is display.HideIdleCursor; tests replace it.
+var hideIdleCursor = display.HideIdleCursor
+
+// withIdleCursor wraps started to begin hiding the idle cursor once the
+// game runs (not before: the user may have to answer a dialog of Steam).
+func (r *Runner) withIdleCursor(started func(pid int)) func(pid int) {
+	r.cursor.stop = make(chan struct{})
+	var once sync.Once
+	return func(pid int) {
+		once.Do(func() {
+			r.cursor.wg.Add(1)
+			go func() {
+				defer r.cursor.wg.Done()
+				if err := hideIdleCursor(r.HideIdleCursor, r.cursor.stop); err != nil {
+					r.Log.Info("cannot hide the idle cursor", "err", err)
+				}
+			}()
+		})
+		if started != nil {
+			started(pid)
+		}
+	}
+}
+
+// stopIdleCursor stops the hiding and waits for the cursor to be shown.
+func (r *Runner) stopIdleCursor() {
+	close(r.cursor.stop)
+	r.cursor.wg.Wait()
 }
 
 func (r *Runner) run(plan provider.LaunchPlan, started func(pid int), stop <-chan struct{}) (Result, error) {
@@ -244,7 +286,7 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 		if ack != nil && len(plan.Command) > 0 {
 			ackDeadline = time.After(w.AckTimeout.Duration())
 		}
-		attention := "" // Steam task waiting for an answer, as reported
+		attention := ""        // Steam task waiting for an answer, as reported
 		var answered time.Time // a log line ended the reported wait
 		resent := false
 		tick := time.NewTicker(r.Poll)

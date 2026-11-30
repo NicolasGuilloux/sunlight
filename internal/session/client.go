@@ -101,6 +101,9 @@ func (c Client) Launch(ctx context.Context, providerID, id string, vars map[stri
 			log.Debug("report attention", "err", err)
 		}
 	}
+	if reply.HideCursorMS > 0 {
+		r.HideIdleCursor = time.Duration(reply.HideCursorMS) * time.Millisecond
+	}
 	res, runErr := r.RunReady(plan, func(pid int) {
 		if err := cn.send(Message{Type: MsgStarted, PID: pid, Session: reply.Session}); err != nil {
 			log.Warn("report start", "err", err)

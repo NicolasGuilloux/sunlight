@@ -123,6 +123,10 @@ type Manager struct {
 	// the launch (default DefaultReadyTimeout); a plan's timeout_seconds
 	// wins. Sent to the runner with the plan.
 	ReadyTimeout time.Duration
+	// HideIdleCursor is sent to the runner with the plan: it hides the X
+	// cursor while the game runs once the pointer is idle that long (0:
+	// never).
+	HideIdleCursor time.Duration
 	// readyGrace is how long after ReadyTimeout the server stops waiting
 	// for the runner's ready report (default 5 s; tests shorten it).
 	readyGrace time.Duration
@@ -494,7 +498,7 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 	if plan.Ready.TimeoutSeconds > 0 {
 		readyTimeout = time.Duration(plan.Ready.TimeoutSeconds) * time.Second
 	}
-	if err := c.send(Message{Type: MsgPlan, Plan: &plan, Session: s.ID, ReadyTimeoutMS: readyTimeout.Milliseconds()}); err != nil {
+	if err := c.send(Message{Type: MsgPlan, Plan: &plan, Session: s.ID, ReadyTimeoutMS: readyTimeout.Milliseconds(), HideCursorMS: m.HideIdleCursor.Milliseconds()}); err != nil {
 		m.end(s, "failed", 0, "runner went away before the plan", "", "")
 		return
 	}

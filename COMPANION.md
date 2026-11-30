@@ -286,3 +286,10 @@ The iOS QA accepted Spacewar's EULA through the stream on a second launch, and t
 
 - **Fix.** `Watch.EulaConfig` (the login user's `localconfig.vdf`) is set by the Steam provider when the launch check runs. The runner counts the `"<appid>_eula_` keys at the start. While Steam waits, a new key means the user accepted: the runner sends the launch command again, once, clears the attention, and gives the game a new start timeout. A wait that Steam ends in its log, followed by 15 s without a line about the app or a game process, also re-sends once.
 - **Not verified live.** Spacewar's EULA is now accepted on Mewenn, so it no longer shows. A repro needs a game whose EULA was not accepted yet.
+
+## Idle cursor in the stream (2026-11-30)
+
+The iOS QA saw the KDE arrow in the stream from Silksong's reveal to +40 s, with no mouse input, where it had clicked Spacewar's EULA. KWin's hidecursor effect (InactivityDuration=2) was loaded. KWin 6 leaves a hidden cursor out of its screencasts (`OutputScreenCastSource::includesCursor` checks `isCursorHidden`), and Sunshine's kwingrab asks for the embedded cursor. So the effect never hid it. It shows the cursor again on every pointer event, and the only input devices KWin has in the container are Sunshine's virtual ones (libvirtualhid Mouse and Keyboard). The likely cause is that the stream client sends motion events that do not move the pointer. Sunshine has no setting for the cursor of this capture.
+
+- **Fix.** The runner hides the X cursor itself once the game runs (`--hide-idle-cursor`, 3 s; XFixes HideCursor on the root of the game's X display). It decides from the pointer position sampled every 250 ms, with a 2 px jitter, never from input events. The X server shows the cursor again when the runner's connection closes. On a rootless Xwayland this covers X windows (Proton, SDL2 and Unity games, the Steam client), and the KWin effect stays on for Wayland surfaces.
+- **To verify live.** A stream where the pointer is left on the game: the cursor should go 3 s after the reveal.
