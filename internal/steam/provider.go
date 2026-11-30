@@ -48,6 +48,11 @@ type Config struct {
 	LaunchArgs string
 	// StartTimeout is how long a launch waits for the game processes.
 	StartTimeout time.Duration
+	// AckTimeout is how long a launch waits for the running client to log
+	// the command (console_log.txt) before it fails with "Steam did not
+	// start the game" (default 25 s; negative disables). Only when the
+	// client already ran for a while: a client starting up is slower.
+	AckTimeout time.Duration
 	// StoreAPIBase is the Steam store API, default https://store.steampowered.com/api
 	StoreAPIBase string
 	// Cache stores metadata responses; nil disables caching.
@@ -142,6 +147,9 @@ func New(cfg Config) (*Provider, error) {
 	}
 	if cfg.StartTimeout == 0 {
 		cfg.StartTimeout = 3 * time.Minute
+	}
+	if cfg.AckTimeout == 0 {
+		cfg.AckTimeout = defaultAckTimeout
 	}
 	if cfg.Language == "" {
 		cfg.Language = "en"

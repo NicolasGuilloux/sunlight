@@ -61,6 +61,16 @@ type Watch struct {
 	// StartTimeout is how long to wait for the game processes to appear
 	// (WatchSteam). Zero means the runner's default.
 	StartTimeout Seconds `json:"start_timeout,omitempty"`
+	// AckLog is the Steam client's console log (WatchSteam). With
+	// AckTimeout, the runner fails the launch when the client logs nothing
+	// about the command within AckTimeout (no ExecuteSteamURL, no
+	// GameAction for the app): a client that stopped handling commands,
+	// instead of a silent StartTimeout wait. No check when the runner
+	// cannot read the file. ConnectionLog, read on that failure, says
+	// whether the client is logged off.
+	AckLog        string  `json:"ack_log,omitempty"`
+	ConnectionLog string  `json:"connection_log,omitempty"`
+	AckTimeout    Seconds `json:"ack_timeout,omitempty"`
 	// PID is the started process (WatchProcess), the leader of the game's
 	// process group. Set by the session manager once the game runs, so an
 	// orphaned game can still be stopped.

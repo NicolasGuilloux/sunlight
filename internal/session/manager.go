@@ -34,17 +34,21 @@ const (
 
 // Session is a game started through `sunlight launch`.
 type Session struct {
-	ID        string               `json:"id"`
-	Provider  string               `json:"provider"`
-	GameID    string               `json:"game_id"`
-	Name      string               `json:"name"`
-	State     string               `json:"state"`
-	PID       int                  `json:"pid,omitempty"`
-	StartedAt time.Time            `json:"started_at"`
-	EndedAt   *time.Time           `json:"ended_at,omitempty"`
-	EndReason string               `json:"end_reason,omitempty"` // exited, stopped, failed
-	ExitCode  int                  `json:"exit_code,omitempty"`
-	Error     string               `json:"error,omitempty"`
+	ID        string     `json:"id"`
+	Provider  string     `json:"provider"`
+	GameID    string     `json:"game_id"`
+	Name      string     `json:"name"`
+	State     string     `json:"state"`
+	PID       int        `json:"pid,omitempty"`
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	EndReason string     `json:"end_reason,omitempty"` // exited, stopped, failed
+	ExitCode  int        `json:"exit_code,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	// ErrorCode says why a failed game failed, when known: one of the
+	// Code* error constants (steam_not_responding, steam_logged_off,
+	// start_timeout). Error is then rendered in the client's language.
+	ErrorCode string               `json:"error_code,omitempty"`
 	Stream    provider.SunshineEnv `json:"stream"` // what Sunshine passed, without the raw vars
 	// Ready: detection is over (event game.ready). ReadyReason is one of
 	// the Ready* constants: a detection (the game is on screen, clients drop
@@ -271,7 +275,7 @@ func (m *Manager) StopGame(ctx context.Context, providerID, id string) (int, err
 			errs = append(errs, fmt.Errorf("%s: no runner attached and no game process found here; run `sunlight stop` where the game runs", s.Name))
 		default:
 			stopped++
-			m.end(s, "stopped", 0, "")
+			m.end(s, "stopped", 0, "", "")
 		}
 	}
 	if stopped == 0 && len(errs) > 0 {
@@ -324,7 +328,7 @@ func (m *Manager) stopViaRunner(ctx context.Context, s *session) bool {
 	return true
 }
 
-func (m *Manager) end(s *session, reason string, code int, errMsg string) {
+func (m *Manager) end(s *session, reason string, code int, errMsg, errCode string) {
 	m.mu.Lock()
 	if _, ok := m.sessions[s.ID]; !ok {
 		m.mu.Unlock()
@@ -335,7 +339,7 @@ func (m *Manager) end(s *session, reason string, code int, errMsg string) {
 		s.readyTimer.Stop()
 	}
 	now := time.Now().UTC()
-	s.EndedAt, s.EndReason, s.ExitCode, s.Error = &now, reason, code, errMsg
+	s.EndedAt, s.EndReason, s.ExitCode, s.Error, s.ErrorCode = &now, reason, code, errMsg, errCode
 	snap := s.Session
 	close(s.ended)
 	m.mu.Unlock()
@@ -456,14 +460,14 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 	m.sessions[s.ID] = s
 	m.mu.Unlock()
 	for _, old := range superseded {
-		m.end(old, "superseded", 0, "")
+		m.end(old, "superseded", 0, "", "")
 	}
 	readyTimeout := m.ReadyTimeout
 	if plan.Ready.TimeoutSeconds > 0 {
 		readyTimeout = time.Duration(plan.Ready.TimeoutSeconds) * time.Second
 	}
 	if err := c.send(Message{Type: MsgPlan, Plan: &plan, Session: s.ID, ReadyTimeoutMS: readyTimeout.Milliseconds()}); err != nil {
-		m.end(s, "failed", 0, "runner went away before the plan")
+		m.end(s, "failed", 0, "runner went away before the plan", "")
 		return
 	}
 	m.mu.Lock()
@@ -505,7 +509,7 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 		case MsgReady:
 			m.markReady(s, in.Reason, in.Detection)
 		case MsgEnded:
-			m.end(s, in.Reason, in.ExitCode, in.Error)
+			m.end(s, in.Reason, in.ExitCode, in.Error, in.Code)
 			c.send(Message{Type: MsgOK})
 			return
 		}
@@ -537,7 +541,7 @@ func (m *Manager) handleStop(ctx context.Context, c *conn, msg Message) {
 		if err != nil || reply.Type != MsgStopped {
 			return
 		}
-		m.end(s, "stopped", 0, reply.Error)
+		m.end(s, "stopped", 0, reply.Error, "")
 		stopped++
 	}
 	c.send(Message{Type: MsgOK, Stopped: stopped})

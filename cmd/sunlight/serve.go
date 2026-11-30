@@ -79,6 +79,7 @@ type serveConfig struct {
 	SteamLibInstall string
 	SteamUninstall  string
 	SteamRestartCmd string
+	SteamAckTimeout time.Duration
 	SGDBKey         string
 	IGDBClientID    string
 	IGDBSecret      string
@@ -124,6 +125,7 @@ func parseServe(args []string) (serveConfig, error) {
 	f.Duration(&c.ReadyTimeout, "ready-timeout", session.DefaultReadyTimeout, "how long ready detection waits for a launched game before giving up (game.ready reason timeout); a game's ready.timeout_seconds wins")
 	f.String(&c.SteamLibInstall, "steam-library-install", steam.LibraryInstallOff, "how a Steam install goes into a chosen library: off (Steam's own dialog on the PC) or manifest (stub manifest, then a Steam client restart once no game runs; enables the library prompt and install_library)")
 	f.String(&c.SteamUninstall, "steam-uninstall", steam.UninstallAuto, "how a Steam uninstall (and the cancel of a download) happens: dialog (steam://uninstall, Steam asks on the PC), restart (Sunlight removes the game while it restarts the Steam client once no game or stream runs, no dialog) or auto (restart with --steam-library-install manifest, else dialog)")
+	f.Duration(&c.SteamAckTimeout, "steam-ack-timeout", 25*time.Second, "how long a Steam launch waits for the running client to log the command before failing with \"Steam did not start the game\" (Linux; 0 disables)")
 	f.String(&c.SteamRestartCmd, "steam-restart-cmd", "", "shell command restarting the Steam client for --steam-library-install manifest (default: steam -shutdown, then wait for the client to come back, else steam -silent)")
 	f.String(&c.SteamLaunchArgs, "steam-launch-args", "", "arguments added to every Steam game launch, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
 	readSGDB := f.Secret(&c.SGDBKey, "steamgriddb-api-key", "SteamGridDB API key, enables SteamGridDB artwork for every provider")
@@ -274,6 +276,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 			LibraryInstall: cfg.SteamLibInstall,
 			Uninstall:      cfg.SteamUninstall,
 			RestartCmd:     cfg.SteamRestartCmd,
+			AckTimeout:     ackTimeout(cfg.SteamAckTimeout),
 			Cache:          webCache,
 			Language:       cfg.Language,
 		})
@@ -811,4 +814,13 @@ func openURI(l steam.Launcher) func(context.Context, string) error {
 		return func(context.Context, string) error { return errors.New("steam is not available") }
 	}
 	return l.Open
+}
+
+// ackTimeout maps --steam-ack-timeout to steam.Config.AckTimeout, where 0
+// means the default and a negative value disables the check.
+func ackTimeout(d time.Duration) time.Duration {
+	if d <= 0 {
+		return -1
+	}
+	return d
 }

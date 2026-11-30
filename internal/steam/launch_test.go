@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
@@ -42,6 +43,41 @@ func TestLaunchPlan(t *testing.T) {
 	} {
 		if _, err := s.LaunchPlan(context.Background(), id, provider.SunshineEnv{}); !errors.Is(err, want) {
 			t.Errorf("%s: %v, want %v", id, err, want)
+		}
+	}
+}
+
+// The launch check (Watch.AckLog) is asked only from a client that runs and
+// settled: one starting up may take long to read the command.
+func TestLaunchPlanAck(t *testing.T) {
+	s, _, _ := newTestProvider(t, false)
+	orig := clientSince
+	t.Cleanup(func() { clientSince = orig })
+	for _, tc := range []struct {
+		name  string
+		since time.Time
+		ack   time.Duration
+		want  bool
+	}{
+		{"no client", time.Time{}, defaultAckTimeout, false},
+		{"client starting", time.Now().Add(-10 * time.Second), defaultAckTimeout, false},
+		{"client settled", time.Now().Add(-time.Hour), defaultAckTimeout, true},
+		{"disabled", time.Now().Add(-time.Hour), -1, false},
+	} {
+		clientSince = func(string) time.Time { return tc.since }
+		s.cfg.AckTimeout = tc.ack
+		plan, err := s.LaunchPlan(context.Background(), "570", provider.SunshineEnv{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := plan.Watch
+		if got := w.AckLog != ""; got != tc.want {
+			t.Errorf("%s: ack %+v", tc.name, w)
+			continue
+		}
+		if tc.want && (w.AckLog != filepath.Join(s.cfg.Root, "logs", "console_log.txt") ||
+			w.ConnectionLog != filepath.Join(s.cfg.Root, "logs", "connection_log.txt") || w.AckTimeout != 25) {
+			t.Errorf("%s: ack %+v", tc.name, w)
 		}
 	}
 }

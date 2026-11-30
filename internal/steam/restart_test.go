@@ -233,15 +233,58 @@ func TestRestartClientShutdownHangs(t *testing.T) {
 	cmd := filepath.Join(t.TempDir(), "steam")
 	os.WriteFile(cmd, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755)
 	origProc, origTimeout, origDelay := clientProcess, shutdownTimeout, pipeWaitDelay
+	origKill, origKillWait, origPoll := killClient, killWait, clientPoll
 	clientProcess = func(string) int { return 100 }
+	var kills []bool
+	killClient = func(pid int, force bool) { kills = append(kills, force) }
 	shutdownTimeout, pipeWaitDelay = 100*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { clientProcess, shutdownTimeout, pipeWaitDelay = origProc, origTimeout, origDelay })
-	s := &Provider{cfg: Config{ClientCmd: cmd, ClientBackTimeout: time.Second}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	killWait, clientPoll = 50*time.Millisecond, time.Millisecond
+	t.Cleanup(func() {
+		clientProcess, shutdownTimeout, pipeWaitDelay = origProc, origTimeout, origDelay
+		killClient, killWait, clientPoll = origKill, origKillWait, origPoll
+	})
+	s := &Provider{cfg: Config{ClientCmd: cmd, ClientBackTimeout: 100 * time.Millisecond}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	start := time.Now()
 	if err := s.restartClient(context.Background(), nil); err == nil {
-		t.Error("hung shutdown accepted")
+		t.Error("client that never exits accepted")
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("restart blocked %s", took)
+	}
+	if len(kills) != 2 || kills[0] || !kills[1] {
+		t.Errorf("kills %v, want SIGTERM then SIGKILL", kills)
+	}
+}
+
+// A client that takes the shutdown only halfway (logged off, process
+// alive) is ended, then comes back through its supervisor.
+func TestRestartClientHalfShutdown(t *testing.T) {
+	f := newFakeClient(t)
+	f.back.Store(true)
+	stuck := atomic.Bool{}
+	stuck.Store(true)
+	fake := clientProcess
+	clientProcess = func(root string) int {
+		if stuck.Load() {
+			return 100
+		}
+		return fake(root)
+	}
+	origKill, origKillWait := killClient, killWait
+	var killed atomic.Int32
+	killClient = func(pid int, force bool) {
+		if pid == 100 && !force {
+			killed.Add(1)
+			stuck.Store(false)
+		}
+	}
+	killWait = time.Second
+	t.Cleanup(func() { killClient, killWait = origKill, origKillWait })
+	s := &Provider{cfg: Config{ClientCmd: f.cmd, ClientBackTimeout: 50 * time.Millisecond}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := s.restartClient(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if killed.Load() != 1 {
+		t.Errorf("client ended %d times, want 1", killed.Load())
 	}
 }

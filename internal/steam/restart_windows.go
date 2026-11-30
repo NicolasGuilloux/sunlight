@@ -1,6 +1,22 @@
 package steam
 
-import "golang.org/x/sys/windows/registry"
+import (
+	"os"
+	"time"
+
+	"golang.org/x/sys/windows/registry"
+)
+
+// clientSince: the launch check (Watch.AckLog) is not done on Windows,
+// where the client's console log was not checked.
+var clientSince = func(string) time.Time { return time.Time{} }
+
+// killClient ends the client process (Windows has no polite signal).
+var killClient = func(pid int, _ bool) {
+	if p, err := os.FindProcess(pid); err == nil {
+		p.Kill()
+	}
+}
 
 // clientProcess is the pid of the running Steam client
 // (HKCU\Software\Valve\Steam\ActiveProcess\pid, 0 when it is not running).

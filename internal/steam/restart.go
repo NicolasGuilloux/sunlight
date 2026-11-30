@@ -173,10 +173,21 @@ func (s *Provider) restartClient(ctx context.Context, down func()) error {
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
-			return fmt.Errorf("%s -shutdown: %v: %s", s.cfg.ClientCmd, err, out)
+			s.log.Warn("steam -shutdown failed", "cmd", s.cfg.ClientCmd, "err", err, "output", string(out))
 		}
-		if !waitClient(ctx, back, func() bool { return clientProcess(s.cfg.Root) != old }) {
-			return fmt.Errorf("the steam client (pid %d) did not exit", old)
+		gone := func() bool { return clientProcess(s.cfg.Root) != old }
+		if !waitClient(ctx, back, gone) {
+			// A client that took the shutdown only halfway (seen on Mewenn,
+			// 2026-11-30: logged off, process alive) ignores every command
+			// afterwards, and its supervisor does not restart it: end it.
+			s.log.Warn("steam client did not exit: ending it", "pid", old)
+			killClient(old, false)
+			if !waitClient(ctx, killWait, gone) {
+				killClient(old, true)
+				if !waitClient(ctx, killWait, gone) {
+					return fmt.Errorf("the steam client (pid %d) did not exit", old)
+				}
+			}
 		}
 	}
 	if down != nil {
@@ -214,3 +225,6 @@ func waitClient(ctx context.Context, timeout time.Duration, cond func() bool) bo
 }
 
 var clientPoll = time.Second
+
+// killWait is how long the client may take to exit once signaled.
+var killWait = 15 * time.Second

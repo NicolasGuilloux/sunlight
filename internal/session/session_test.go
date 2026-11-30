@@ -24,6 +24,7 @@ func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, n
 type fakePlanner struct {
 	mu      sync.Mutex
 	lastEnv provider.SunshineEnv
+	steam   *provider.LaunchPlan // plan of steam/ack, set by the test
 }
 
 func (f *fakePlanner) Plan(_ context.Context, p, id string, env provider.SunshineEnv) (provider.LaunchPlan, error) {
@@ -43,6 +44,8 @@ func (f *fakePlanner) Plan(_ context.Context, p, id string, env provider.Sunshin
 	case p == "steam" && id == "570":
 		return provider.LaunchPlan{Provider: p, GameID: id, Name: "Dota 2", Command: []string{"true"},
 			Watch: provider.Watch{Kind: provider.WatchSteam, SteamAppID: 570}}, nil
+	case p == "steam" && id == "ack" && f.steam != nil:
+		return *f.steam, nil
 	case p == "emu":
 		return provider.LaunchPlan{}, provider.ErrNotInstalled
 	}

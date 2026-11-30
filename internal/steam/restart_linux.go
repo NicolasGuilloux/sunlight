@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // procDir is /proc; tests point it to a fake tree.
@@ -22,6 +24,29 @@ var clientProcess = func(string) int {
 		return 0
 	}
 	return pid
+}
+
+// clientSince is when the running Steam client started (when it wrote
+// steam.pid), zero when none runs. Only Linux clients log the launch
+// commands where the runner checks them (Watch.AckLog).
+var clientSince = func(root string) time.Time {
+	if clientProcess(root) == 0 {
+		return time.Time{}
+	}
+	fi, err := os.Stat(filepath.Join(homeDir(), ".steam", "steam.pid"))
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
+
+// killClient asks the client process to quit (SIGTERM), or kills it.
+var killClient = func(pid int, force bool) {
+	sig := syscall.SIGTERM
+	if force {
+		sig = syscall.SIGKILL
+	}
+	syscall.Kill(pid, sig)
 }
 
 // runningGame is the app id of a running Steam game (a process

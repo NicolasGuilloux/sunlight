@@ -141,6 +141,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--launcher` | `auto` | `auto`, `exec`, `pipe` or `agent`. |
 | `--steam-cmd` | `steam` / `steam.exe` | Client command for `exec`, and in launch plans (as seen where Sunshine runs). |
 | `--steam-library-install` | `off` | How a Steam install goes into a chosen library. `off`: `steam://install` only, Steam's dialog on the PC picks the library. `manifest` (see [Installing into a chosen library](#installing-into-a-chosen-library)): Sunlight writes a stub manifest in the library, then restarts the Steam client once no game runs; with several libraries an install without `{"library"}` asks which one through a [prompt](#prompts), and the Steam provider gets `install_library`. |
+| `--steam-ack-timeout` | `25s` | Linux. After it sends a game to a running Steam client, the runner reads Steam's `logs/console_log.txt`. If the client logs neither `ExecuteSteamURL` nor a `GameAction` for the app within this time, and the game did not start, the launch fails with `error_code` `steam_not_responding` or `steam_logged_off`. Without this check, the launch would wait 3 minutes in silence. There is no check while the client started less than 90 s ago, or when the runner cannot read the log. `0` disables the check. |
 | `--steam-restart-cmd` | | Shell command that restarts the Steam client for `--steam-library-install manifest`. Default: `steam -shutdown`, wait for the client to come back (steam-headless' supervisor restarts it), else start `steam -silent`. |
 | `--steam-uninstall` | `auto` | How a Steam uninstall, and the cancel of a download, happens. `dialog`: `steam://uninstall`, Steam asks for a confirmation on the PC. `restart` (see [Uninstalling without Steam's dialog](#uninstalling-without-steams-dialog)): Sunlight removes the game's manifest and folders while it restarts the Steam client, once no game or stream runs; no dialog. `auto`: `restart` with `--steam-library-install manifest` and no `--steam-restart-cmd`, else `dialog`. |
 | `--steam-launch-args` | | Arguments added to every Steam launch (`steam -applaunch <appid> <args>`). Placeholders `{width}`, `{height}`, `{fps}`, `{hdr}` (0/1), `{resolution}` (`WxH`), `{appid}` from the stream; a `-flag {value}` pair is dropped when the value is unknown. Game-specific, so rarely useful for every game. |
@@ -546,7 +547,13 @@ A session:
    "probes": [{"type": "fullscreen", "matched": true, "checks": 81, "state": "fullscreen"}]}}
 ```
 
-Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`. `ready` is `false` until the game is on screen; `ready_at`, `ready_reason` (`fullscreen`, `window`, `image`, `log`, `command`, `immediate`, or `timeout` when detection gave up) and `detection` are omitted until then.
+Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`. A failed session whose cause is known also has `error_code`, which stays the same in every language, and its `error` is then rendered in the client's language (`lang=`, else `Accept-Language`, else `--language`):
+
+- `steam_not_responding`: the Steam client did not log the launch command within `--steam-ack-timeout` (25 s). The client still runs but no longer handles commands.
+- `steam_logged_off`: the same, and Steam's connection log ends logged off.
+- `start_timeout`: the client took the command, but the game processes did not appear in time (3 min).
+
+Example: "Steam n'a pas lancé le jeu : le client Steam ne répond plus aux commandes. Redémarrez Steam sur le PC, puis réessayez." `ready` is `false` until the game is on screen; `ready_at`, `ready_reason` (`fullscreen`, `window`, `image`, `log`, `command`, `immediate`, or `timeout` when detection gave up) and `detection` are omitted until then.
 
 Disk space (`GET /v1/libraries`):
 

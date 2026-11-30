@@ -225,6 +225,7 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 	if alive {
 		r.Log.Info("game already running, attaching", "name", plan.Name)
 	} else {
+		ack := newAckWatch(w) // from the log's end before the command
 		if len(plan.Command) > 0 {
 			cmd, err := r.command(plan)
 			if err != nil {
@@ -240,6 +241,10 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 			timeout = r.StartTimeout
 		}
 		deadline := time.After(timeout)
+		var ackDeadline <-chan time.Time
+		if ack != nil && len(plan.Command) > 0 {
+			ackDeadline = time.After(w.AckTimeout.Duration())
+		}
 		tick := time.NewTicker(r.Poll)
 	wait:
 		for {
@@ -251,7 +256,26 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 			case <-deadline:
 				tick.Stop()
 				return Result{}, fmt.Errorf("%w (%s, waited %s)", ErrStartTimeout, plan.Name, timeout)
+			case <-ackDeadline:
+				if ack.seen() {
+					ackDeadline = nil
+					continue
+				}
+				if alive, pids, err = r.finder.find(w); err == nil && alive {
+					break wait
+				}
+				tick.Stop()
+				e := &AckError{Code: CodeSteamNoResponse, Timeout: w.AckTimeout.Duration()}
+				if steamLoggedOff(w.ConnectionLog) {
+					e.Code = CodeSteamLoggedOff
+				}
+				r.Log.Warn("steam did not take the launch command", "name", plan.Name, "code", e.Code, "log", w.AckLog)
+				return Result{}, e
 			case <-tick.C:
+				if ackDeadline != nil && ack.seen() {
+					r.Log.Debug("steam took the launch command", "name", plan.Name)
+					ackDeadline = nil
+				}
 				if alive, pids, err = r.finder.find(w); err != nil {
 					r.Log.Debug("find game processes", "err", err)
 				} else if alive {

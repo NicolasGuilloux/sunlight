@@ -107,7 +107,7 @@ func (c Client) Launch(ctx context.Context, providerID, id string, vars map[stri
 	}, time.Duration(reply.ReadyTimeoutMS)*time.Millisecond, stop)
 	end := Message{Type: MsgEnded, Session: reply.Session, Reason: res.Reason, ExitCode: res.ExitCode}
 	if runErr != nil {
-		end.Reason, end.Error = "failed", runErr.Error()
+		end.Reason, end.Error, end.Code = "failed", runErr.Error(), endCode(runErr)
 	}
 	if err := cn.send(end); err != nil {
 		log.Debug("report end", "err", err)

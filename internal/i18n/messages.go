@@ -36,6 +36,11 @@ const (
 	SteamPromptFree    = "steam.prompt.free"     // Bytes
 	SteamPromptNoSpace = "steam.prompt.no_space" // Bytes
 
+	// Why a game launch failed (Session.Error, from its error_code).
+	LaunchSteamNoResponse = "launch.steam_not_responding"
+	LaunchSteamLoggedOff  = "launch.steam_logged_off"
+	LaunchStartTimeout    = "launch.start_timeout"
+
 	// Confirm prompt options.
 	PromptOK     = "prompt.ok"
 	PromptCancel = "prompt.cancel"
@@ -150,6 +155,19 @@ var catalog = map[string]map[string]string{
 	SteamPromptNoSpace: {
 		English: "Not enough space: %s needed",
 		French:  "Espace insuffisant : %s nécessaires",
+	},
+
+	LaunchSteamNoResponse: {
+		English: "Steam did not start the game: the Steam client does not answer commands. Restart Steam on the PC, then try again.",
+		French:  "Steam n'a pas lancé le jeu : le client Steam ne répond plus aux commandes. Redémarrez Steam sur le PC, puis réessayez.",
+	},
+	LaunchSteamLoggedOff: {
+		English: "Steam did not start the game: the Steam client is logged off. Restart Steam on the PC (or log in again), then try again.",
+		French:  "Steam n'a pas lancé le jeu : le client Steam est déconnecté de son compte. Redémarrez Steam sur le PC (ou reconnectez-vous), puis réessayez.",
+	},
+	LaunchStartTimeout: {
+		English: "The game did not start in time.",
+		French:  "Le jeu n'a pas démarré à temps.",
 	},
 
 	PromptOK: {

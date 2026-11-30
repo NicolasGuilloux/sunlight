@@ -1319,6 +1319,8 @@ func localizeEvent(ev events.Event, lang string) events.Event {
 		ev.Data = d.Localized(lang)
 	case sunshine.Status:
 		ev.Data = d.Localized(lang)
+	case session.Session:
+		ev.Data = d.Localized(lang)
 	}
 	return ev
 }
