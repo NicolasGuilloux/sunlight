@@ -107,6 +107,18 @@ The built-in responder cannot share the port with an avahi configured with `disa
 
 The host's avahi lets any user publish services over D-Bus (its default policy), and the service gets avahi's host name and addresses. With host networking, these are Sunlight's own.
 
+**steam-headless: notifications over the stream.** At stream start, Plasma shows a speaker popup when Sunshine creates its audio sink, and Steam shows "Controller connected" and "Access Steam features" toasts over the game. [`deploy/steam-headless/stream-notifs.sh`](deploy/steam-headless/stream-notifs.sh), run as the Steam user inside steam-headless, turns them off:
+
+- `kde`: plasmaparc `[General] DefaultOutputDeviceOsd=false`. This stops the speaker OSD that plasma-pa shows when the default output changes. Volume, mute and microphone OSDs stay. The script reloads plasma-pa's kded module so the setting applies at once.
+- `steam`: in `userdata/<id>/config/localconfig.vdf`, section `system`. `ControllerConnectNotificationToast=0` stops the controller toast (Settings > Notifications). `EnableSCTenFootOverlayCheckNew=1` ("Use the Big Picture Overlay when using a controller", Settings > In Game) makes the in-game overlay the gamepad one when a controller is connected. That overlay does not show the "Access Steam features" toast. The overlay stays enabled, so the Guide button still opens it. Without a controller, the desktop overlay and its toast stay. Steam rewrites this file while it runs, so this part refuses to run while the client runs. Do it when no stream or download is active: `systemctl stop steam-headless-steam`, `stream-notifs.sh apply steam`, then `systemctl start steam-headless-steam`.
+
+```sh
+stream-notifs.sh apply            # both parts; or: apply kde | apply steam
+stream-notifs.sh rollback         # restores the previous values (Steam stopped for the steam part)
+```
+
+Backups: `~/.config/plasmaparc.bak-notifs-20261130` (or `.absent` when the file did not exist) and `localconfig.vdf.bak-notifs-20261130`. The script also saves the previous values of the two Steam keys in `localconfig.vdf.notifs-20261130.prev.json`. Rollback restores only those keys, not the whole file, because Steam keeps updating it. The script leaves Steam's "disable toasts in game" setting alone: Steam syncs it to every client of the account.
+
 ## Running as a service
 
 Sunlight must run as the Steam user (it reads the user's library, registry and client), so it installs as a service **of that user**:
