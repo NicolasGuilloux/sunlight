@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/display"
@@ -38,6 +41,8 @@ func runWindows(args []string) error {
 	if noKWin {
 		kin = nil
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
 	enc := json.NewEncoder(os.Stdout)
 	last, lastK := "", ""
 	end := time.Now().Add(watch)
@@ -73,6 +78,10 @@ func runWindows(args []string) error {
 		if watch <= 0 || time.Now().After(end) {
 			return nil
 		}
-		time.Sleep(every)
+		select {
+		case <-ctx.Done():
+			return nil // closes the display: KWin unloads the script
+		case <-time.After(every):
+		}
 	}
 }

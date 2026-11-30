@@ -61,7 +61,19 @@ function info(w) {
     hidden: !!w.hidden, minimized: !!w.minimized, opacity: Number(w.opacity),
     x: Math.round(g.x), y: Math.round(g.y), w: Math.round(g.width), h: Math.round(g.height)};
 }
+// A watcher killed before it could unload the script leaves it loaded:
+// stop reporting once its bus name is gone.
+var dead = false, checked = 0;
+function alive() {
+  var now = Date.now();
+  if (now - checked < 5000) return;
+  checked = now;
+  callDBus("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", DEST,
+    function (has) { if (!has) dead = true; });
+}
 function report() {
+  if (dead) return;
+  alive();
   var l = workspace.stackingOrder, out = [];
   for (var i = 0; i < l.length; i++) {
     if (l[i].deleted) continue;
