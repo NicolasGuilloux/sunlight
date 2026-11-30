@@ -1,6 +1,6 @@
 #!/bin/sh
 # Remove the notifications that show over a game in the stream (steam-headless, Plasma 6).
-# Usage: stream-notifs.sh apply|rollback [kde|steam]   (both parts by default)
+# Usage: stream-notifs.sh apply|rollback [kde|steam|steam-restart]   (kde + steam-restart by default)
 #
 # kde:   plasmaparc [General] DefaultOutputDeviceOsd=false. plasma-pa's kded module
 #        (audioshortcutsservice) shows the speaker OSD when the default output changes,
@@ -14,7 +14,12 @@
 #        gamepad one, which does not queue the "Access Steam features" splash toast of the
 #        desktop overlay. The overlay itself stays enabled (Guide button).
 #        Steam rewrites the file while it runs: the steam part refuses to run unless the
-#        client is stopped (systemctl stop steam-headless-steam; start it again after).
+#        client is stopped.
+# steam-restart: the steam part through a clean client restart. Refuses unless Sunshine is
+#        free (no stream). Sends steam -shutdown (as steam-headless' own stop helper does),
+#        waits for the client to exit, then edits the file. The unit's supervisor
+#        (Restart=always, RestartSec=5) starts the client again. The steam-headless user may
+#        not run systemctl stop on that unit, only restart and start.
 #
 # Backups: ~/.config/plasmaparc.bak-notifs-20261130[.absent], localconfig.vdf.bak-notifs-20261130,
 # and the previous values of the two Steam keys in localconfig.vdf.notifs-20261130.prev.json
@@ -46,9 +51,9 @@ kde() {
   echo "kde $ACTION done"
 }
 
-steam() {
+steam_cfg() {
   if pgrep -u "$(id -u)" -x steam >/dev/null; then
-    echo "steam: the client is running; stop it first (systemctl stop steam-headless-steam)" >&2
+    echo "steam: the client is running; stop it first, or use the steam-restart part" >&2
     exit 3
   fi
   for cfg in "$HOME"/.local/share/Steam/userdata/*/config/localconfig.vdf; do
@@ -102,10 +107,31 @@ EOF
   done
 }
 
-case "$ACTION" in apply|rollback) ;; *) echo "usage: $0 apply|rollback [kde|steam]" >&2; exit 2 ;; esac
+steam_restart() {
+  curl -s http://127.0.0.1:47989/serverinfo | grep -q SUNSHINE_SERVER_FREE || {
+    echo "steam-restart: Sunshine is not free (stream or game running); not restarting Steam" >&2; exit 4; }
+  if pgrep -u "$(id -u)" -x steam >/dev/null; then
+    set -a
+    [ -r /run/steam-headless/session-environment ] && . /run/steam-headless/session-environment
+    set +a
+    timeout --kill-after=1 5 /usr/bin/steam -steamos3 -shutdown >/dev/null 2>&1 || true
+    i=0
+    while pgrep -u "$(id -u)" -x steam >/dev/null || pgrep -u "$(id -u)" -x steamwebhelper >/dev/null; do
+      i=$((i + 1))
+      [ $i -le 300 ] || { echo "steam-restart: the client did not exit in 30 s; nothing changed" >&2; exit 5; }
+      sleep 0.1
+    done
+  fi
+  steam_cfg
+  echo "steam-restart: the unit starts the client again in a few seconds"
+}
+
+USAGE="usage: $0 apply|rollback [kde|steam|steam-restart]"
+case "$ACTION" in apply|rollback) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
 case "$PART" in
 kde) kde ;;
-steam) steam ;;
-all) kde; steam ;;
-*) echo "usage: $0 apply|rollback [kde|steam]" >&2; exit 2 ;;
+steam) steam_cfg ;;
+steam-restart) steam_restart ;;
+all) kde; steam_restart ;;
+*) echo "$USAGE" >&2; exit 2 ;;
 esac
