@@ -269,14 +269,21 @@ type Game struct {
 	Name     string `json:"name"`
 	// Kind is KindGame or KindShortcut (set by the registry; clients treat a
 	// missing kind as a game).
-	Kind            string     `json:"kind,omitempty"`
-	Installed       bool       `json:"installed"`
-	Owned           bool       `json:"owned"`
-	State           State      `json:"state"`
-	Running         bool       `json:"running,omitempty"`
-	SizeOnDisk      int64      `json:"size_on_disk,omitempty"`
-	InstallDir      string     `json:"install_dir,omitempty"`
-	Library         string     `json:"library,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Installed  bool   `json:"installed"`
+	Owned      bool   `json:"owned"`
+	State      State  `json:"state"`
+	Running    bool   `json:"running,omitempty"`
+	SizeOnDisk int64  `json:"size_on_disk,omitempty"`
+	InstallDir string `json:"install_dir,omitempty"`
+	Library    string `json:"library,omitempty"`
+	// LibraryLabel names Library for people ("Switch", a Steam library's
+	// label, else its path).
+	LibraryLabel string `json:"library_label,omitempty"`
+	// InstallSize estimates the disk space an install needs (bytes), for a
+	// game that is not installed, when the provider knows it (Steam: the
+	// depots for this OS in the client's app cache).
+	InstallSize     int64      `json:"install_size,omitempty"`
 	BuildID         string     `json:"build_id,omitempty"`
 	LastPlayed      *time.Time `json:"last_played,omitempty"`
 	LastUpdated     *time.Time `json:"last_updated,omitempty"`
@@ -295,6 +302,9 @@ type Game struct {
 	SteamGridDBID int `json:"steamgriddb_id,omitempty"`
 	// Platform is the system the game runs on for emulators ("snes", "ps2").
 	Platform string `json:"platform,omitempty"`
+	// PlatformName is Platform for people ("Nintendo Switch"), set by the
+	// registry.
+	PlatformName string `json:"platform_name,omitempty"`
 	// Categories say what kind of game it is, for grouping a library:
 	// genres such as "Action" or "RPG". Tags are finer labels: features
 	// ("Single-player", "Full controller support") and the user's own

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"time"
@@ -28,6 +29,9 @@ type OwnedGame struct {
 	Name            string
 	PlaytimeMinutes int64
 	LastPlayed      int64 // unix seconds, 0 if unknown
+	// InstallSize estimates the disk space an install needs (local source:
+	// appinfo depots for this OS), 0 when unknown.
+	InstallSize int64
 }
 
 // OwnedSource provides the owned games list.
@@ -251,6 +255,7 @@ func (l *LocalOwned) OwnedGames(ctx context.Context) ([]OwnedGame, error) {
 			if info.Name != "" {
 				g.Name = info.Name
 			}
+			g.InstallSize = info.InstallSize(runtime.GOOS)
 		} else if g.Name == "" {
 			// Unknown to the app cache and not installed: most likely a
 			// tool, a DLC or a removed app. Skip rather than show "App 123".

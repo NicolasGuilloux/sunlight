@@ -121,6 +121,9 @@ func TestScanProvider(t *testing.T) {
 		!reflect.DeepEqual(z.Tags, []string{"Favorites"}) || z.SizeOnDisk != 5 {
 		t.Errorf("zelda %+v", z)
 	}
+	if z.Library != sw || z.LibraryLabel != "Switch" {
+		t.Errorf("zelda library %q %q", z.Library, z.LibraryLabel)
+	}
 	if byID["metroid-dread-switch-2"].Platform != "switch2" || byID["metroid-dread"].Editable {
 		t.Errorf("metroid %+v", byID["metroid-dread-switch-2"])
 	}

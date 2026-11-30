@@ -506,7 +506,7 @@ A game:
   "provider": "steam", "id": "1145360", "name": "Hades", "kind": "game", "steam_appid": 1145360,
   "installed": false, "owned": true, "state": "downloading", "running": false,
   "size_on_disk": 2147483648, "install_dir": "/mnt/games/SteamLibrary/steamapps/common/Hades",
-  "library": "/mnt/games/SteamLibrary", "build_id": "16012345",
+  "library": "/mnt/games/SteamLibrary", "library_label": "Games", "install_size": 11234567890, "build_id": "16012345",
   "last_played": "2024-11-26T05:46:40Z", "playtime_minutes": 1234, "favorite": true,
   "activity": {"last_played": "2026-11-28T21:40:00Z", "last_session_seconds": 5400, "total_seconds": 72000, "sessions": 14},
   "categories": ["Action", "Indie", "RPG"], "tags": ["Single-player", "Full controller support", "Favorites"],
@@ -520,7 +520,13 @@ A game:
 }
 ```
 
-`favorite` and `hidden` are the user's marks (omitted when false): set through Sunlight from any client, or else the provider's own (Steam's Favorites and Hidden collections). `activity` is Sunlight's play history of the game, present once it was played through `sunlight launch` for at least 30 s: end of the last session, its length, total time and number of sessions. `last_played` is the most recent of the provider's date (Steam) and the history; `playtime_minutes` is the provider's play time (Steam already counts the sessions started through Sunlight), or the history's total when the provider has none.
+`favorite` and `hidden` are the user's marks (omitted when false): set through Sunlight from any client, or else the provider's own (Steam's Favorites and Hidden collections). `activity` is Sunlight's play history of the game, present once it was played through `sunlight launch` for at least 30 s: end of the last session, its length, total time and number of sessions. `last_played` is the most recent of the provider's date (Steam) and the history; `playtime_minutes` is the provider's play time (Steam already counts the sessions started through Sunlight), or the history's total when the provider has none. Steam may know a play time without a date (games last played before Steam kept dates): then `playtime_minutes` is set and `last_played` is missing. Clients should show "date unknown" there, not "never played"; the `played` filter counts such a game as played.
+
+- `library_label` names `library` for people: the scan folder's label for emulators ("Switch"), the label of a Steam library when it has one, else the library path.
+- `platform_name` is `platform` for people ("Nintendo Switch" for `switch`).
+- `install_size` estimates, in bytes, the disk space needed by a game that is not installed. With the local owned list, Steam takes it from the depots for this OS in its app cache. Clients can show it as the size before an install; it is omitted when unknown.
+
+Sizes are raw bytes. Use decimal units to show them (see [Languages](#languages)).
 
 `GET /v1/games/{provider}/{id}` adds `details` (below). `release_date` is the date as the source displays it, in the requested language. `release_date_iso` is the same date as `YYYY-MM-DD`, or `YYYY-MM` / `YYYY` when the source only gives that, and `release_year` its year; both are omitted when the date cannot be read ("Coming soon"). They come from IGDB's timestamp, or are read from the displayed date (Steam store in English, French, German, Spanish, Italian, Portuguese; a date typed in a custom game, such as `2020-09-17` or `17/09/2020`).
 

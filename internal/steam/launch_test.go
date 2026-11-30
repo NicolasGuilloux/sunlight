@@ -94,3 +94,35 @@ func TestSteamIsALauncherAndMetadataSource(t *testing.T) {
 		t.Errorf("identity %s %s", s.ID(), s.Name())
 	}
 }
+
+// Installed games name their library: its libraryfolders.vdf label, else
+// its path. Games not installed have no library.
+func TestLibraryLabel(t *testing.T) {
+	s, _, in := newTestProvider(t, false)
+	games, err := s.Games(context.Background(), provider.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, g := range games {
+		switch {
+		case !g.Installed && g.Library == "":
+			if g.LibraryLabel != "" {
+				t.Errorf("%s: label %q without a library", g.ID, g.LibraryLabel)
+			}
+		case g.Library == in.Extra:
+			seen["extra"] = true
+			if g.LibraryLabel != "Games" {
+				t.Errorf("%s: label %q, want Games", g.ID, g.LibraryLabel)
+			}
+		case g.Library == in.Root:
+			seen["root"] = true
+			if g.LibraryLabel != in.Root {
+				t.Errorf("%s: label %q, want the path", g.ID, g.LibraryLabel)
+			}
+		}
+	}
+	if !seen["extra"] || !seen["root"] {
+		t.Errorf("libraries seen %v", seen)
+	}
+}

@@ -681,6 +681,9 @@ func setKind(g *Game) {
 // is more recent, and playtime_minutes when the provider has none (Steam's
 // own play time already counts the sessions started through Sunlight).
 func (r *Registry) decorate(g *Game) {
+	if g.PlatformName == "" {
+		g.PlatformName = PlatformName(g.Platform)
+	}
 	if r.Sessions != nil && r.Sessions.Running(g.Provider, g.ID) {
 		g.Running = true
 	}

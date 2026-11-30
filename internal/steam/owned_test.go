@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +39,13 @@ func buildAppInfo(t *testing.T, version uint32, apps []AppInfo) []byte {
 		c := ai.Add(vdf.NewObject("common"))
 		c.Add(vdf.NewValue("name", a.Name))
 		c.Add(vdf.NewValue("type", a.Type))
+		if len(a.Depots) > 0 {
+			ds := ai.Add(vdf.NewObject("depots"))
+			for _, d := range a.Depots {
+				dn := ds.Add(vdf.NewObject(strconv.FormatUint(uint64(d.ID), 10)))
+				dn.Add(vdf.NewValue("maxsize", strconv.FormatInt(d.Size, 10)))
+			}
+		}
 		kv := enc.Encode(nil, root)
 		buf = binary.LittleEndian.AppendUint32(buf, a.AppID)
 		buf = binary.LittleEndian.AppendUint32(buf, uint32(headerSize+len(kv)))
@@ -109,7 +117,8 @@ func TestLocalOwned(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(in.Root, "appcache"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	apps := append(sampleApps, AppInfo{AppID: 1145360, Name: "Hades", Type: "game"})
+	apps := append(append([]AppInfo(nil), sampleApps...), AppInfo{AppID: 1145360, Name: "Hades", Type: "game"})
+	apps[1].Depots = []Depot{{ID: 621, Size: 13e9}} // Portal 2
 	if err := os.WriteFile(filepath.Join(in.Root, "appcache", "appinfo.vdf"), buildAppInfo(t, appInfoV29, apps), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +150,10 @@ func TestLocalOwned(t *testing.T) {
 	}
 	if games[0].PlaytimeMinutes != 5321 {
 		t.Errorf("playtime = %d", games[0].PlaytimeMinutes)
+	}
+	// Portal 2 is not installed: its size comes from the app cache.
+	if games[1].InstallSize != 13e9 || games[0].InstallSize != 0 {
+		t.Errorf("install sizes %d %d", games[0].InstallSize, games[1].InstallSize)
 	}
 }
 

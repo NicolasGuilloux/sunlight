@@ -277,6 +277,7 @@ func (s *Provider) Games(ctx context.Context, opts provider.ListOptions) ([]prov
 		g.Owned = true
 		g.PlaytimeMinutes = o.PlaytimeMinutes
 		g.LastPlayed = unixTime(o.LastPlayed)
+		g.InstallSize = o.InstallSize
 		byID[o.AppID] = &g
 	}
 	for id, a := range apps {
@@ -305,8 +306,18 @@ func (s *Provider) Games(ctx context.Context, opts provider.ListOptions) ([]prov
 		}
 	}
 
+	labels := s.libraryLabels()
 	list := make([]*provider.Game, 0, len(byID))
 	for _, g := range byID {
+		if g.Installed {
+			g.InstallSize = 0
+		}
+		if g.Library != "" {
+			g.LibraryLabel = labels[normalizePath(g.Library)]
+			if g.LibraryLabel == "" {
+				g.LibraryLabel = g.Library
+			}
+		}
 		list = append(list, g)
 	}
 	s.classify(list, func(id uint32) bool { g := byID[id]; return g != nil && g.Installed })
@@ -322,6 +333,22 @@ func (s *Provider) Games(ctx context.Context, opts provider.ListOptions) ([]prov
 		return out[i].ID < out[j].ID
 	})
 	return out, nil
+}
+
+// libraryLabels maps library paths (normalizePath) to their label in
+// libraryfolders.vdf, for those that have one.
+func (s *Provider) libraryLabels() map[string]string {
+	out := map[string]string{}
+	libs, err := LibraryFolders(s.cfg.Root, s.cfg.PathMap)
+	if err != nil {
+		return out
+	}
+	for _, l := range libs {
+		if l.Label != "" {
+			out[normalizePath(l.Path)] = l.Label
+		}
+	}
+	return out
 }
 
 func (s *Provider) baseGame(id uint32, name string) provider.Game {

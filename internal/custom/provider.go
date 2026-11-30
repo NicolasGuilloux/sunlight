@@ -187,6 +187,7 @@ func (p *Provider) build() ([]built, []rootStatus, []string) {
 			g.SizeOnDisk = it.Size
 			g.InstallDir = it.Path
 			g.Library = r.Path
+			g.LibraryLabel = first(r.Label, filepath.Base(r.Path))
 			g.Artwork = p.art.artworkFor(it.Path)
 			add(built{game: g, item: &it}, Slug(it.Name), r.Label, r.Platform)
 		}
