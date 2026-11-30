@@ -33,6 +33,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/overrides"
 	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
+	"github.com/NicolasGuilloux/sunlight/internal/ready"
 	"github.com/NicolasGuilloux/sunlight/internal/service"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
@@ -117,7 +118,7 @@ func parseServe(args []string) (serveConfig, error) {
 	f.String(&c.ExportBinary, "export-binary", "", "copy this executable to a path at startup (to run `sunlight agent` from a shared volume)")
 	f.String(&c.ControlSocket, "control-socket", "", "Unix socket where `sunlight launch` and `sunlight stop` reach the server (default <data-dir>/control.sock)")
 	f.String(&c.SunshineApp, "sunshine-app", "Sunlight", "name of the Sunshine app whose command is `sunlight launch` (returned to Moonshine)")
-	f.Duration(&c.ReadyTimeout, "ready-timeout", session.DefaultReadyTimeout, "how long `sunlight launch` waits for the game's window before sending game.ready anyway (reason timeout)")
+	f.Duration(&c.ReadyTimeout, "ready-timeout", session.DefaultReadyTimeout, "how long ready detection waits for a launched game before giving up (game.ready reason timeout); a game's ready.timeout_seconds wins")
 	f.String(&c.SteamLibInstall, "steam-library-install", steam.LibraryInstallOff, "how a Steam install goes into a chosen library: off (Steam's own dialog on the PC) or manifest (stub manifest, then a Steam client restart once no game runs; enables the library prompt and install_library)")
 	f.String(&c.SteamRestartCmd, "steam-restart-cmd", "", "shell command restarting the Steam client for --steam-library-install manifest (default: steam -shutdown, then wait for the client to come back, else steam -silent)")
 	f.String(&c.SteamLaunchArgs, "steam-launch-args", "", "arguments added to every Steam game launch, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
@@ -376,6 +377,9 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 		return fmt.Errorf("overrides: %w", err)
 	}
 	registry.Overrides = gameOverrides
+	registry.Readies = gameOverrides
+	readyStore := &ready.Store{Dir: filepath.Join(cfg.DataDir, "ready"), Log: log}
+	registry.PrepareReady = readyStore.Prepare
 	sessions.OnEnd = history.OnEnd(broker, log)
 	ctlLn, err := session.Listen(cfg.ControlSocket)
 	if err != nil {
@@ -435,25 +439,27 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	}
 
 	srv := &api.Server{
-		Providers:   registry,
-		Sessions:    sessions,
-		History:     history,
-		Marks:       gameMarks,
-		Prompts:     prompts,
-		Overrides:   gameOverrides,
-		SteamGridDB: sgdb,
-		IGDB:        igdb,
-		SunshineApp: cfg.SunshineApp,
-		Auth:        authm,
-		TLS:         tlsSrc,
-		Events:      broker,
-		Log:         log,
-		Info:        api.Info{Name: cfg.Name, ID: authm.ServerID(), Fingerprint: tlsSrc.Fingerprint(), SunshineID: sunshineID},
-		AdminToken:  auth.NewSecret(),
-		Allowed:     allowed,
-		AllowAny:    cfg.AllowAny,
-		Settings:    func() any { return cfg.settings(store) },
-		Services:    store,
+		Ready:        readyStore,
+		ReadyTimeout: cfg.ReadyTimeout,
+		Providers:    registry,
+		Sessions:     sessions,
+		History:      history,
+		Marks:        gameMarks,
+		Prompts:      prompts,
+		Overrides:    gameOverrides,
+		SteamGridDB:  sgdb,
+		IGDB:         igdb,
+		SunshineApp:  cfg.SunshineApp,
+		Auth:         authm,
+		TLS:          tlsSrc,
+		Events:       broker,
+		Log:          log,
+		Info:         api.Info{Name: cfg.Name, ID: authm.ServerID(), Fingerprint: tlsSrc.Fingerprint(), SunshineID: sunshineID},
+		AdminToken:   auth.NewSecret(),
+		Allowed:      allowed,
+		AllowAny:     cfg.AllowAny,
+		Settings:     func() any { return cfg.settings(store) },
+		Services:     store,
 	}
 	if sunDevices != nil {
 		srv.Sunshine = sunDevices
@@ -490,6 +496,10 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 				SunshineApp: cfg.SunshineApp,
 				Prompts:     prompts,
 				PublicGame:  api.PublicGame,
+				GetReady:    func(ctx context.Context, pid, id string) (any, error) { return srv.GameReady(ctx, pid, id) },
+				SetReady: func(ctx context.Context, pid, id string, c *provider.ReadyConfig) (any, error) {
+					return srv.SetGameReady(ctx, pid, id, c)
+				},
 				Info: func() map[string]any {
 					return map[string]any{"name": cfg.Name, "version": version.Version, "api_version": version.APIVersion,
 						"fingerprint": tlsSrc.Fingerprint(), "tls_source": tlsSrc.Kind(), "sunshine_app": cfg.SunshineApp, "data_dir": cfg.DataDir}

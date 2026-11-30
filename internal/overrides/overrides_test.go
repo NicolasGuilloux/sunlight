@@ -58,3 +58,42 @@ func TestValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestReadyKeptApartFromMedia(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "overrides.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Ready("steam", "570") != nil {
+		t.Fatal("ready without a setting")
+	}
+	c := &provider.ReadyConfig{Probes: []provider.ReadyProbe{{Type: "log", Path: "/x", Pattern: "y"}}}
+	if err := s.SetReady("steam", "570", c); err != nil {
+		t.Fatal(err)
+	}
+	// Saving the media keeps the ready configuration, and the reverse.
+	if err := s.Set("steam", "570", provider.Override{SteamGridDBID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Ready("steam", "570"); got == nil || got.Probes[0].Pattern != "y" {
+		t.Fatalf("ready after media save: %+v", got)
+	}
+	s2, _ := Open(path)
+	if s2.Override("steam", "570").SteamGridDBID != 7 || s2.Ready("steam", "570") == nil {
+		t.Fatal("not persisted")
+	}
+	s2.SetReady("steam", "570", nil)
+	if s2.Ready("steam", "570") != nil || s2.Override("steam", "570").SteamGridDBID != 7 {
+		t.Fatal("reset ready dropped the media")
+	}
+	s2.Set("steam", "570", provider.Override{})
+	if len(s2.data.Games) != 0 {
+		t.Errorf("empty entry kept: %+v", s2.data.Games)
+	}
+	// An empty configuration counts as none.
+	s2.SetReady("steam", "1", &provider.ReadyConfig{})
+	if s2.Ready("steam", "1") != nil {
+		t.Error("empty config stored")
+	}
+}

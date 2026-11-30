@@ -46,15 +46,18 @@ type Session struct {
 	ExitCode  int                  `json:"exit_code,omitempty"`
 	Error     string               `json:"error,omitempty"`
 	Stream    provider.SunshineEnv `json:"stream"` // what Sunshine passed, without the raw vars
-	// Ready: the game is on screen (event game.ready), so clients can drop
-	// their loading screen. ReadyReason is one of the Ready* constants.
+	// Ready: detection is over (event game.ready). ReadyReason is one of
+	// the Ready* constants: a detection (the game is on screen, clients drop
+	// their loading screen), or "timeout" (detection gave up: clients offer
+	// to show the stream anyway). Detection says what the probes saw.
 	Ready       bool       `json:"ready"`
 	ReadyAt     *time.Time `json:"ready_at,omitempty"`
 	ReadyReason string     `json:"ready_reason,omitempty"`
+	Detection   *Detection `json:"detection,omitempty"`
 }
 
-// ReadyEvent is the payload of game.ready: the session, as in game.started,
-// plus the reason.
+// ReadyEvent is the payload of game.ready: the session, as in game.started
+// (with ready, ready_at, ready_reason and detection), plus the reason.
 type ReadyEvent struct {
 	Session
 	Reason string `json:"reason"`
@@ -99,8 +102,9 @@ type Manager struct {
 	// OnEnd, when set, is called with every session that ended (play
 	// history), after game.stopped is published.
 	OnEnd func(Session)
-	// ReadyTimeout is the deadline of game.ready, counted from the launch
-	// (default DefaultReadyTimeout). Sent to the runner with the plan.
+	// ReadyTimeout is the default deadline of ready detection, counted from
+	// the launch (default DefaultReadyTimeout); a plan's timeout_seconds
+	// wins. Sent to the runner with the plan.
 	ReadyTimeout time.Duration
 	// readyGrace is how long after ReadyTimeout the server stops waiting
 	// for the runner's ready report (default 5 s; tests shorten it).
@@ -342,13 +346,11 @@ func (m *Manager) end(s *session, reason string, code int, errMsg string) {
 	}
 }
 
-// markReady records that the game of s is on screen and publishes
+// markReady records the end of ready detection for s and publishes
 // game.ready, once per session.
-func (m *Manager) markReady(s *session, reason string) {
-	switch reason {
-	case ReadyFullscreen, ReadyWindow, ReadyTimeout, ReadyImmediate:
-	default:
-		reason = ReadyTimeout // unknown report: the client shows the stream anyway
+func (m *Manager) markReady(s *session, reason string, d *Detection) {
+	if !validReason(reason) {
+		reason = ReadyTimeout // unknown report: not a detection
 	}
 	m.mu.Lock()
 	if _, ok := m.sessions[s.ID]; !ok || s.Ready {
@@ -356,7 +358,7 @@ func (m *Manager) markReady(s *session, reason string) {
 		return
 	}
 	now := time.Now().UTC()
-	s.Ready, s.ReadyAt, s.ReadyReason = true, &now, reason
+	s.Ready, s.ReadyAt, s.ReadyReason, s.Detection = true, &now, reason, d
 	if s.readyTimer != nil {
 		s.readyTimer.Stop()
 	}
@@ -456,12 +458,19 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 	for _, old := range superseded {
 		m.end(old, "superseded", 0, "")
 	}
-	if err := c.send(Message{Type: MsgPlan, Plan: &plan, Session: s.ID, ReadyTimeoutMS: m.ReadyTimeout.Milliseconds()}); err != nil {
+	readyTimeout := m.ReadyTimeout
+	if plan.Ready.TimeoutSeconds > 0 {
+		readyTimeout = time.Duration(plan.Ready.TimeoutSeconds) * time.Second
+	}
+	if err := c.send(Message{Type: MsgPlan, Plan: &plan, Session: s.ID, ReadyTimeoutMS: readyTimeout.Milliseconds()}); err != nil {
 		m.end(s, "failed", 0, "runner went away before the plan")
 		return
 	}
 	m.mu.Lock()
-	s.readyTimer = time.AfterFunc(m.ReadyTimeout+m.readyGrace, func() { m.markReady(s, ReadyTimeout) })
+	s.readyTimer = time.AfterFunc(readyTimeout+m.readyGrace, func() {
+		m.markReady(s, ReadyTimeout, &Detection{Match: plan.Ready.Effective().Match, ElapsedMS: (readyTimeout + m.readyGrace).Milliseconds(),
+			Error: "sunlight launch did not report (an older binary?)"})
+	})
 	m.mu.Unlock()
 	m.Log.Info("launching game", "provider", providerID, "id", id, "name", plan.Name,
 		"resolution", fmt.Sprintf("%dx%d@%d", env.Width, env.Height, env.FPS), "hdr", env.HDR, "session", s.ID)
@@ -494,7 +503,7 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 			m.mu.Unlock()
 			m.Events.Publish(events.GameStarted, snap)
 		case MsgReady:
-			m.markReady(s, in.Reason)
+			m.markReady(s, in.Reason, in.Detection)
 		case MsgEnded:
 			m.end(s, in.Reason, in.ExitCode, in.Error)
 			c.send(Message{Type: MsgOK})

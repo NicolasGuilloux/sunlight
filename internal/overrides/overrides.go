@@ -19,8 +19,12 @@ import (
 
 type stored struct {
 	provider.Override
-	UpdatedAt time.Time `json:"updated_at"`
+	// Ready replaces the ready detection of the game (any provider).
+	Ready     *provider.ReadyConfig `json:"ready,omitempty"`
+	UpdatedAt time.Time             `json:"updated_at"`
 }
+
+func (s stored) empty() bool { return s.Override.Empty() && s.Ready == nil }
 
 type file struct {
 	Version int               `json:"version"`
@@ -85,15 +89,45 @@ func Validate(o provider.Override, own provider.Artwork) error {
 	return nil
 }
 
-// Set replaces the override of a game; an empty one removes it.
+// Set replaces the media override of a game (its ready configuration is
+// kept); an empty one removes it.
 func (s *Store) Set(providerID, id string, o provider.Override) error {
+	return s.update(providerID, id, func(st *stored) { st.Override = o })
+}
+
+// Ready implements provider.ReadyView: the ready configuration chosen for
+// a game, nil when none.
+func (s *Store) Ready(providerID, id string) *provider.ReadyConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.data.Games[key(providerID, id)].Ready; c != nil {
+		cp := *c
+		cp.Probes = append([]provider.ReadyProbe(nil), c.Probes...)
+		return &cp
+	}
+	return nil
+}
+
+// SetReady replaces the ready configuration of a game (its media override
+// is kept); nil removes it.
+func (s *Store) SetReady(providerID, id string, c *provider.ReadyConfig) error {
+	if c != nil && c.Empty() {
+		c = nil
+	}
+	return s.update(providerID, id, func(st *stored) { st.Ready = c })
+}
+
+func (s *Store) update(providerID, id string, change func(*stored)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := key(providerID, id)
-	if o.Empty() {
+	st := s.data.Games[k]
+	change(&st)
+	if st.empty() {
 		delete(s.data.Games, k)
 	} else {
-		s.data.Games[k] = stored{Override: o, UpdatedAt: s.now().UTC()}
+		st.UpdatedAt = s.now().UTC()
+		s.data.Games[k] = st
 	}
 	return s.save()
 }

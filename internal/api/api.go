@@ -23,12 +23,14 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/artwork"
 	"github.com/NicolasGuilloux/sunlight/internal/auth"
 	"github.com/NicolasGuilloux/sunlight/internal/custom"
+	"github.com/NicolasGuilloux/sunlight/internal/display"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
 	"github.com/NicolasGuilloux/sunlight/internal/marks"
 	"github.com/NicolasGuilloux/sunlight/internal/metadata"
 	"github.com/NicolasGuilloux/sunlight/internal/overrides"
 	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
+	"github.com/NicolasGuilloux/sunlight/internal/ready"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
 	"github.com/NicolasGuilloux/sunlight/internal/sunshine"
@@ -119,6 +121,17 @@ type Server struct {
 	// MCPHTTPPort is the port of the plain HTTP MCP listener (see
 	// MCPHTTPHandler), shown in the web UI; 0 when there is none.
 	MCPHTTPPort int
+	// Ready keeps the reference images of image ready probes (optional:
+	// the ready endpoints need it and Overrides). ReadyTimeout is the
+	// server's default detection deadline, shown in the web UI.
+	Ready        *ready.Store
+	ReadyTimeout time.Duration
+	// OpenDisplay opens the PC's screen for the web UI captures (default
+	// display.Open; tests replace it).
+	OpenDisplay func() (display.Display, error)
+
+	grabsMu sync.Mutex
+	grabs   map[string]grab
 
 	started time.Time
 
@@ -240,6 +253,16 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("PUT /v1/manage/games/{provider}/{id}/media", s.webOnly(s.handleMediaPut))
 		mux.Handle("POST /v1/manage/games/{provider}/{id}/media/refresh", s.webOnly(s.handleMediaRefresh))
 		mux.Handle("GET /v1/manage/media/search", s.webOnly(s.handleMediaSearch))
+		if s.Ready != nil && s.Overrides != nil {
+			mux.Handle("GET /v1/manage/games/{provider}/{id}/ready", s.webOnly(s.handleReadyGet))
+			mux.Handle("PUT /v1/manage/games/{provider}/{id}/ready", s.webOnly(s.handleReadyPut))
+			mux.Handle("DELETE /v1/manage/games/{provider}/{id}/ready", s.webOnly(s.handleReadyDelete))
+			mux.Handle("POST /v1/manage/games/{provider}/{id}/ready/test", s.webOnly(s.handleReadyTest))
+			mux.Handle("POST /v1/manage/ready/grab", s.webOnly(s.handleReadyGrab))
+			mux.Handle("POST /v1/manage/ready/upload", s.webOnly(s.handleReadyUpload))
+			mux.Handle("POST /v1/manage/games/{provider}/{id}/ready/reference", s.webOnly(s.handleReadyReference))
+			mux.Handle("GET /v1/manage/ready/images/{name}", s.webOnly(s.handleReadyImage))
+		}
 		if s.Services != nil {
 			mux.Handle("GET /v1/manage/services", s.webOnly(s.handleServices))
 			mux.Handle("PUT /v1/manage/services", s.webOnly(s.handleServicesPut))
@@ -556,18 +579,19 @@ func decodeStrict(r *http.Request, v any, limit int64) error {
 // version bump (api_version only changes when something is renamed or
 // removed). Never remove an entry.
 var Features = []string{
-	"cancel",           // POST /v1/games/{provider}/{id}/cancel, pause/resume/update, install {"library"}, capabilities
-	"unpair",           // DELETE /v1/pair
-	"release_date_iso", // details.release_date_iso and details.release_year
-	"activity",         // play history: game.activity, GET /v1/activity, activity.updated, /v1/games sort, limit, played, state
-	"libraries",        // GET /v1/libraries, libraries used_bytes and disk_id
-	"launch_options",   // launch {"timeout_seconds"}, "running" in the launch answer, DELETE .../launch, game.launch_cancelled
-	"marks",            // favorite and hidden: game.favorite, game.hidden, POST|DELETE .../favorite and .../hidden, marks.updated, /v1/games favorite and hidden filters
-	"pair_denied",      // GET /v1/pair/{id} error codes pair_denied, pair_expired, pair_not_found; SSE closed on revoke
-	"pair_cancel",      // DELETE /v1/pair/{id}
-	"shortcuts",        // built-in "system" provider (desktop, steam-bigpicture), game.kind, GET /v1/shortcuts, /v1/games kind filter
-	"game_ready",       // event game.ready {session..., reason}, sessions ready, ready_at, ready_reason
-	"steamgriddb_id",   // game.steamgriddb_id: the SteamGridDB game the artwork comes from (also igdb_id, chosen from the web UI)
+	"cancel",            // POST /v1/games/{provider}/{id}/cancel, pause/resume/update, install {"library"}, capabilities
+	"unpair",            // DELETE /v1/pair
+	"release_date_iso",  // details.release_date_iso and details.release_year
+	"activity",          // play history: game.activity, GET /v1/activity, activity.updated, /v1/games sort, limit, played, state
+	"libraries",         // GET /v1/libraries, libraries used_bytes and disk_id
+	"launch_options",    // launch {"timeout_seconds"}, "running" in the launch answer, DELETE .../launch, game.launch_cancelled
+	"marks",             // favorite and hidden: game.favorite, game.hidden, POST|DELETE .../favorite and .../hidden, marks.updated, /v1/games favorite and hidden filters
+	"pair_denied",       // GET /v1/pair/{id} error codes pair_denied, pair_expired, pair_not_found; SSE closed on revoke
+	"pair_cancel",       // DELETE /v1/pair/{id}
+	"shortcuts",         // built-in "system" provider (desktop, steam-bigpicture), game.kind, GET /v1/shortcuts, /v1/games kind filter
+	"game_ready",        // event game.ready {session..., reason}, sessions ready, ready_at, ready_reason
+	"game_ready_probes", // ready probes (fullscreen, window, image, log, command), reasons, detection, /v1/manage/games/{provider}/{id}/ready
+	"steamgriddb_id",    // game.steamgriddb_id: the SteamGridDB game the artwork comes from (also igdb_id, chosen from the web UI)
 }
 
 // FeatureSunshinePairing is listed in /v1/info features while Sunlight

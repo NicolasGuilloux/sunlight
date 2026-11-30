@@ -39,7 +39,7 @@ const (
 	MsgLaunch  = "launch"  // provider+id, or none to take the pending launch; env: SUNSHINE_* vars
 	MsgStarted = "started" // pid
 	MsgEnded   = "ended"   // reason, exit_code, error
-	MsgReady   = "ready"   // reason: the game is on screen (Ready* constants)
+	MsgReady   = "ready"   // reason (Ready* constants), detection
 	// `sunlight stop` -> server
 	MsgStop    = "stop"    // provider+id, or none for every session; also server -> runner
 	MsgStopped = "stopped" // after a local stop of an orphaned session; found
@@ -66,6 +66,8 @@ type Message struct {
 	Error    string               `json:"error,omitempty"`
 	// ReadyTimeoutMS is the server's --ready-timeout, sent with the plan.
 	ReadyTimeoutMS int64 `json:"ready_timeout_ms,omitempty"`
+	// Detection is what the ready probes saw (MsgReady).
+	Detection *Detection `json:"detection,omitempty"`
 }
 
 // Error codes.

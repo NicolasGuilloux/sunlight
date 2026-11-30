@@ -350,7 +350,28 @@ func (p *Provider) LaunchPlan(ctx context.Context, id string, env provider.Sunsh
 		Env:     provider.EnvList(vars),
 		Dir:     dir,
 		Watch:   provider.Watch{Kind: provider.WatchProcess},
+		Ready:   p.readyOf(b),
 	}, nil
+}
+
+// ReadyDefault implements provider.ReadyDefaults: the entry's ready
+// configuration, else the definition's.
+func (p *Provider) ReadyDefault(_ context.Context, id string) (provider.ReadyConfig, error) {
+	b, err := p.find(id)
+	if err != nil {
+		return provider.ReadyConfig{}, err
+	}
+	return p.readyOf(b), nil
+}
+
+func (p *Provider) readyOf(b built) provider.ReadyConfig {
+	if b.entry != nil && b.entry.Ready != nil {
+		return *b.entry.Ready
+	}
+	if p.def.Ready != nil {
+		return *p.def.Ready
+	}
+	return provider.ReadyConfig{}
 }
 
 // Details returns what the definition says about a game.

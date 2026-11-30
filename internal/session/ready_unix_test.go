@@ -10,14 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NicolasGuilloux/sunlight/internal/display"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
 )
 
 func TestGameReadyEventAndSessionFields(t *testing.T) {
 	e := newEnv(t)
-	f := &fakeWindows{}
+	f := &fakeDisplay{}
 	r := fastRunner(&fakeFinder{})
-	r.windows, r.ReadyPoll, r.ReadyDebounce = f, 5*time.Millisecond, 30*time.Millisecond
+	r.display, r.ReadyPoll = f, 5*time.Millisecond
 	done := e.launch(context.Background(), "emu", "long", r)
 	started := e.waitEvent(t, events.GameStarted).Data.(Session)
 	if started.Ready || started.ReadyAt != nil {
@@ -26,10 +27,11 @@ func TestGameReadyEventAndSessionFields(t *testing.T) {
 	if s := e.m.Sessions(); len(s) != 1 || s[0].Ready {
 		t.Fatalf("sessions %+v", s)
 	}
-	f.set(WindowFullscreen)
+	f.set(display.Fullscreen)
 	ev := e.waitEvent(t, events.GameReady).Data.(ReadyEvent)
 	if ev.Reason != ReadyFullscreen || ev.ID != started.ID || ev.Provider != "emu" || ev.GameID != "long" ||
-		!ev.Ready || ev.ReadyAt == nil || ev.ReadyReason != ReadyFullscreen {
+		!ev.Ready || ev.ReadyAt == nil || ev.ReadyReason != ReadyFullscreen ||
+		ev.Detection == nil || len(ev.Detection.Probes) != 1 || !ev.Detection.Probes[0].Matched {
 		t.Fatalf("game.ready %+v", ev)
 	}
 	// The process tree of the game was inspected.
@@ -41,7 +43,7 @@ func TestGameReadyEventAndSessionFields(t *testing.T) {
 		t.Fatalf("sessions %+v", s)
 	}
 	b, _ := json.Marshal(ev)
-	for _, want := range []string{`"reason":"fullscreen"`, `"ready":true`, `"ready_reason":"fullscreen"`, `"ready_at":"`, `"id":"` + started.ID + `"`, `"provider":"emu"`, `"game_id":"long"`} {
+	for _, want := range []string{`"reason":"fullscreen"`, `"ready":true`, `"ready_reason":"fullscreen"`, `"ready_at":"`, `"id":"` + started.ID + `"`, `"provider":"emu"`, `"game_id":"long"`, `"detection":{"match":"any","probes":[{"type":"fullscreen","matched":true`} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("game.ready JSON %s lacks %s", b, want)
 		}
@@ -58,11 +60,28 @@ func TestGameReadyEventAndSessionFields(t *testing.T) {
 	}
 }
 
+func TestGameReadyTimeoutFromPlan(t *testing.T) {
+	// A game's timeout_seconds wins over the server's deadline.
+	e := newEnvWith(t, func(m *Manager) { m.ReadyTimeout = time.Hour })
+	nc, err := net.Dial("unix", e.client.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	c := newConn(nc)
+	c.send(Message{Type: MsgLaunch, Provider: "emu", ID: "slow"})
+	plan, err := c.recv()
+	if err != nil || plan.ReadyTimeoutMS != 90000 {
+		t.Fatalf("plan %+v %v", plan, err)
+	}
+	c.send(Message{Type: MsgEnded, Reason: "exited", Session: plan.Session})
+}
+
 func TestGameReadyTimeoutFromServerFlag(t *testing.T) {
 	// The runner uses the server's deadline, sent with the plan.
 	e := newEnvWith(t, func(m *Manager) { m.ReadyTimeout = 100 * time.Millisecond })
 	r := fastRunner(&fakeFinder{})
-	r.windows = &fakeWindows{} // nothing ever shows
+	r.display = &fakeDisplay{} // nothing ever shows
 	start := time.Now()
 	done := e.launch(context.Background(), "emu", "long", r)
 	ev := e.waitEvent(t, events.GameReady).Data.(ReadyEvent)
@@ -93,7 +112,7 @@ func TestGameReadyServerFallback(t *testing.T) {
 	}
 	c.send(Message{Type: MsgStarted, PID: 1234, Session: plan.Session})
 	ev := e.waitEvent(t, events.GameReady).Data.(ReadyEvent)
-	if ev.Reason != ReadyTimeout || ev.ID != plan.Session {
+	if ev.Reason != ReadyTimeout || ev.ID != plan.Session || ev.Detection == nil || ev.Detection.Error == "" {
 		t.Fatalf("game.ready %+v", ev)
 	}
 	// A late report from the runner changes nothing and sends no event.
@@ -116,7 +135,7 @@ func TestGameReadyServerFallback(t *testing.T) {
 func TestGameReadyNotSentAfterTheEnd(t *testing.T) {
 	e := newEnvWith(t, func(m *Manager) { m.ReadyTimeout, m.readyGrace = 80*time.Millisecond, 20*time.Millisecond })
 	r := fastRunner(&fakeFinder{})
-	r.windows = &fakeWindows{}
+	r.display = &fakeDisplay{}
 	// The game exits at once, before anything is shown.
 	if res := wait(t, e.launch(context.Background(), "emu", "short", r)); res.err != nil {
 		t.Fatal(res.err)

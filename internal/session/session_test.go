@@ -33,7 +33,10 @@ func (f *fakePlanner) Plan(_ context.Context, p, id string, env provider.Sunshin
 	switch {
 	case p == "emu" && id == "long":
 		return provider.LaunchPlan{Provider: p, GameID: id, Name: "Long game", Command: []string{"sleep", "30"},
-			Watch: provider.Watch{Kind: provider.WatchProcess}}, nil
+			Watch: provider.Watch{Kind: provider.WatchProcess}, Ready: provider.ReadyConfig{DebounceMS: 30}}, nil
+	case p == "emu" && id == "slow":
+		return provider.LaunchPlan{Provider: p, GameID: id, Name: "Slow game", Command: []string{"sleep", "30"},
+			Watch: provider.Watch{Kind: provider.WatchProcess}, Ready: provider.ReadyConfig{TimeoutSeconds: 90}}, nil
 	case p == "emu" && id == "short":
 		return provider.LaunchPlan{Provider: p, GameID: id, Name: "Short game", Command: []string{"sh", "-c", "exit 3"},
 			Watch: provider.Watch{Kind: provider.WatchProcess}}, nil

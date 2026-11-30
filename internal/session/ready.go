@@ -1,188 +1,551 @@
 package session
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/NicolasGuilloux/sunlight/internal/display"
+	"github.com/NicolasGuilloux/sunlight/internal/imgmatch"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
 
-// Ready reasons (game.ready "reason", session "ready_reason").
+// Ready reasons (game.ready "reason", session "ready_reason"). Every reason
+// but ReadyTimeout is a detection: the game is on screen.
 const (
-	// ReadyFullscreen: a window of the game covers the whole display.
-	ReadyFullscreen = "fullscreen"
-	// ReadyWindow: a visible game window was found, not full screen, and
-	// stayed for ReadySettle.
-	ReadyWindow = "window"
-	// ReadyTimeout: nothing was detected before the deadline; clients show
-	// the stream anyway.
+	ReadyFullscreen = provider.ProbeFullscreen // a window of the game covers the display
+	ReadyWindow     = provider.ProbeWindow     // a window of the game is visible
+	ReadyImage      = provider.ProbeImage      // the display looks like the reference image
+	ReadyLog        = provider.ProbeLog        // the log line appeared
+	ReadyCommand    = provider.ProbeCommand    // the command exited with 0
+	ReadyImmediate  = "immediate"              // nothing to wait for (the desktop)
+	// ReadyTimeout: detection gave up at the deadline. It does not mean the
+	// game is on screen: clients offer to show the stream anyway.
 	ReadyTimeout = "timeout"
-	// ReadyImmediate: nothing to wait for (the desktop shortcut).
-	ReadyImmediate = "immediate"
 )
 
-// WindowState is what a WindowInspector saw of the game's windows.
-type WindowState int
-
-const (
-	WindowNone       WindowState = iota // no visible window of the game
-	WindowShown                         // a visible window, not full screen
-	WindowFullscreen                    // a window covering its display (and focused, where that can be told)
-)
-
-func (s WindowState) String() string {
-	switch s {
-	case WindowShown:
-		return "shown"
-	case WindowFullscreen:
-		return "fullscreen"
+// validReason reports whether a runner's reason is known.
+func validReason(r string) bool {
+	switch r {
+	case ReadyFullscreen, ReadyWindow, ReadyImage, ReadyLog, ReadyCommand, ReadyImmediate, ReadyTimeout:
+		return true
 	}
-	return "none"
+	return false
 }
 
-// WindowQuery says which windows belong to the game: those of PIDs, and
-// those whose title contains Title (case-insensitive), when set.
-type WindowQuery struct {
-	PIDs  []int
-	Title string
+// Detection tells what the ready probes did: which one matched, or what
+// each one saw before the deadline (so a client can tell the user why).
+type Detection struct {
+	// Match is "any", "all" or "immediate".
+	Match string `json:"match"`
+	// Probes are the configured probes, in order.
+	Probes    []ProbeResult `json:"probes,omitempty"`
+	ElapsedMS int64         `json:"elapsed_ms"`
+	// Error is a problem common to the probes (no display to inspect).
+	Error string `json:"error,omitempty"`
 }
 
-// WindowInspector looks at the windows on the display (X11 on Linux,
-// user32 on Windows).
-type WindowInspector interface {
-	Inspect(q WindowQuery) (WindowState, error)
-	Close() error
+// ProbeResult is what one probe saw.
+type ProbeResult struct {
+	Type    string `json:"type"`
+	Matched bool   `json:"matched"`
+	// Checks is how many times it looked.
+	Checks int `json:"checks"`
+	// State (fullscreen, window) is the last state of the game's windows:
+	// none, shown or fullscreen.
+	State string `json:"state,omitempty"`
+	// Score and BestScore (image): the last and the best similarity seen,
+	// against Threshold.
+	Score     *float64 `json:"score,omitempty"`
+	BestScore *float64 `json:"best_score,omitempty"`
+	Threshold float64  `json:"threshold,omitempty"`
+	// Error is the last error (file missing, command not found...).
+	Error string `json:"error,omitempty"`
 }
 
-// errNoDisplay: window detection is not possible here (no DISPLAY, or an
-// unsupported platform). Readiness then falls back to the deadline.
-var errNoDisplay = errors.New("no display to inspect")
-
-// readyState is the debounce logic, separate from time and windows so it
-// can be tested on its own. A full screen window must stay full screen for
-// debounce (splash screens flash by); any visible window must stay visible
-// for settle to count as a windowed game.
-type readyState struct {
-	debounce, settle    time.Duration
-	fullSince, winSince time.Time
+// probe is one running detection.
+type probe interface {
+	// level probes report a condition that must hold for the debounce
+	// (windows, image); the others report an event that stays matched
+	// (log line, command exit).
+	level() bool
+	interval() time.Duration
+	// check looks once and returns whether the condition holds now.
+	check(e *probeEnv) bool
+	result() *ProbeResult
+	close()
 }
 
-// observe records one inspection and returns a ready reason, or "".
-func (s *readyState) observe(st WindowState, now time.Time) string {
-	switch st {
-	case WindowFullscreen:
-		if s.fullSince.IsZero() {
-			s.fullSince = now
-		}
-		if s.winSince.IsZero() {
-			s.winSince = now
-		}
-		if now.Sub(s.fullSince) >= s.debounce {
-			return ReadyFullscreen
-		}
-	case WindowShown:
-		s.fullSince = time.Time{}
-		if s.winSince.IsZero() {
-			s.winSince = now
-		}
-	default:
-		s.fullSince, s.winSince = time.Time{}, time.Time{}
-		return ""
-	}
-	if now.Sub(s.winSince) >= s.settle {
-		return ReadyWindow
-	}
-	return ""
+// probeEnv is what probes share during one check round.
+type probeEnv struct {
+	pids    []int
+	display display.Display
+	dispErr error
+	plan    provider.LaunchPlan
 }
 
 // readyWatch is one run of the readiness watcher.
 type readyWatch struct {
 	plan provider.LaunchPlan
-	// pids lists the game's processes; called at most every refresh.
+	// pids lists the game's processes; called at most every Runner.Poll.
 	pids    func() []int
 	started <-chan struct{} // closed once the game runs
 	done    <-chan struct{} // closed when the session is over
 	timeout time.Duration
-	report  func(reason string)
+	report  func(reason string, d Detection)
 }
 
-// watchReady reports once when the game is on screen, or ReadyTimeout at
-// the deadline (counted from the start of the session). It never reports
-// a detected state before the game runs, and never after done is closed.
-// Inspection errors only fall back to the deadline: readiness must never
-// fail or delay a launch.
+// watchReady reports once when a probe says the game is on screen, or
+// ReadyTimeout at the deadline (counted from the start of the session). It
+// never reports a detection before the game runs, and never after done is
+// closed. Probe errors are recorded in the detection, never fatal:
+// readiness must not fail or delay a launch.
 func (r *Runner) watchReady(w readyWatch) {
+	start := time.Now()
 	deadline := time.NewTimer(w.timeout)
 	defer deadline.Stop()
-	if w.plan.Ready.Immediate {
+	cfg := w.plan.Ready.Effective()
+	if cfg.Immediate {
 		select {
 		case <-w.started:
-			w.report(ReadyImmediate)
+			w.report(ReadyImmediate, Detection{Match: ReadyImmediate, ElapsedMS: time.Since(start).Milliseconds()})
 		case <-deadline.C:
-			w.report(ReadyTimeout)
+			w.report(ReadyTimeout, Detection{Match: ReadyImmediate, ElapsedMS: time.Since(start).Milliseconds()})
 		case <-w.done:
 		}
 		return
 	}
 
-	insp := r.windows
-	if insp == nil {
-		var err error
-		if insp, err = newPlatformInspector(); err != nil {
-			r.Log.Debug("game ready: no window detection, waiting for the deadline", "err", err, "timeout", w.timeout)
-			insp = nil
+	env := &probeEnv{plan: w.plan}
+	probes := make([]probe, 0, len(cfg.Probes))
+	needDisplay := false
+	for _, pc := range cfg.Probes {
+		p := r.newProbe(pc)
+		probes = append(probes, p)
+		switch pc.Type {
+		case provider.ProbeFullscreen, provider.ProbeWindow, provider.ProbeImage:
+			needDisplay = true
 		}
 	}
-	if insp != nil {
-		defer insp.Close()
-	}
-	var tickC <-chan time.Time
-	if insp != nil {
-		tick := time.NewTicker(r.ReadyPoll)
-		defer tick.Stop()
-		tickC = tick.C
+	defer func() {
+		for _, p := range probes {
+			p.close()
+		}
+	}()
+	det := Detection{Match: cfg.Match}
+	snapshot := func() Detection {
+		d := det
+		d.ElapsedMS = time.Since(start).Milliseconds()
+		d.Probes = make([]ProbeResult, len(probes))
+		for i, p := range probes {
+			d.Probes[i] = *p.result()
+		}
+		return d
 	}
 
-	state := readyState{debounce: r.ReadyDebounce, settle: r.ReadySettle}
+	if needDisplay {
+		if r.display != nil {
+			env.display = r.display
+		} else if d, err := display.Open(); err != nil {
+			env.dispErr = err
+			det.Error = err.Error()
+			r.Log.Debug("game ready: no display to inspect", "err", err)
+		} else {
+			env.display = d
+			defer d.Close()
+		}
+	}
+
+	debounce := time.Duration(cfg.DebounceMS) * time.Millisecond
+	tickEvery := r.ReadyPoll
+	for _, p := range probes {
+		tickEvery = min(tickEvery, p.interval())
+	}
+	tick := time.NewTicker(tickEvery)
+	defer tick.Stop()
+
+	since := make([]time.Time, len(probes)) // level probes: matching since
+	done := make([]bool, len(probes))       // satisfied (debounced or latched)
+	next := make([]time.Time, len(probes))
 	started := w.started
 	running := false
-	var pids []int
 	var pidsAt time.Time
-	var lastErr string
 	for {
 		select {
 		case <-w.done:
 			return
 		case <-deadline.C:
-			r.Log.Info("game ready: nothing detected in time, showing the stream", "name", w.plan.Name, "timeout", w.timeout)
-			w.report(ReadyTimeout)
+			r.Log.Info("game ready: nothing detected in time", "name", w.plan.Name, "timeout", w.timeout)
+			w.report(ReadyTimeout, snapshot())
 			return
 		case <-started:
 			running, started = true, nil
-		case now := <-tickC:
+		case now := <-tick.C:
 			if !running {
 				continue
 			}
 			if w.pids != nil && now.Sub(pidsAt) >= r.Poll {
-				pids, pidsAt = w.pids(), now
+				env.pids, pidsAt = w.pids(), now
 			}
-			if len(pids) == 0 && w.plan.Ready.WindowTitle == "" {
-				state.observe(WindowNone, now)
-				continue
-			}
-			st, err := insp.Inspect(WindowQuery{PIDs: pids, Title: w.plan.Ready.WindowTitle})
-			if err != nil {
-				if err.Error() != lastErr {
-					lastErr = err.Error()
-					r.Log.Debug("game ready: inspect windows", "err", err)
+			last := -1
+			for i, p := range probes {
+				if done[i] && !p.level() {
+					continue // latched
 				}
-				st = WindowNone
+				if now.Before(next[i]) {
+					continue
+				}
+				next[i] = now.Add(p.interval())
+				ok := p.check(env)
+				switch {
+				case !p.level():
+					if ok {
+						done[i], last = true, i
+					}
+				case !ok:
+					since[i], done[i] = time.Time{}, false
+				default:
+					if since[i].IsZero() {
+						since[i] = now
+					}
+					if !done[i] && now.Sub(since[i]) >= debounce {
+						done[i], last = true, i
+					}
+				}
+				if done[i] {
+					p.result().Matched = true
+				} else if p.level() {
+					p.result().Matched = false
+				}
 			}
-			if reason := state.observe(st, now); reason != "" {
+			reason := ""
+			if cfg.Match == "all" {
+				all := true
+				for _, d := range done {
+					all = all && d
+				}
+				if all && last >= 0 {
+					reason = cfg.Probes[last].Type
+				}
+			} else if last >= 0 {
+				reason = cfg.Probes[last].Type
+			}
+			if reason != "" {
 				r.Log.Info("game ready", "name", w.plan.Name, "reason", reason)
-				w.report(reason)
+				w.report(reason, snapshot())
 				return
 			}
 		}
 	}
+}
+
+func (r *Runner) newProbe(pc provider.ReadyProbe) probe {
+	iv := func(def time.Duration) time.Duration {
+		if pc.IntervalMS > 0 {
+			return time.Duration(pc.IntervalMS) * time.Millisecond
+		}
+		return def
+	}
+	res := &ProbeResult{Type: pc.Type}
+	switch pc.Type {
+	case provider.ProbeFullscreen, provider.ProbeWindow:
+		p := &windowProbe{res: res, every: iv(r.ReadyPoll), fullscreen: pc.Type == provider.ProbeFullscreen,
+			anyOwner: pc.Owner == "any"}
+		if pc.Title != "" {
+			re, err := regexp.Compile(pc.Title)
+			if err != nil {
+				res.Error = "title: " + err.Error()
+				return &brokenProbe{res: res}
+			}
+			p.title = re
+		}
+		return p
+	case provider.ProbeImage:
+		res.Threshold = pc.Threshold
+		p := &imageProbe{res: res, every: iv(r.ReadyPoll * 8 / 5), threshold: pc.Threshold}
+		if pc.Region != nil {
+			p.region = *pc.Region
+		}
+		if pc.Template == nil || !pc.Template.Valid() {
+			res.Error = "no reference image (" + pc.Image + ")"
+			return &brokenProbe{res: res}
+		}
+		p.tmpl = *pc.Template
+		return p
+	case provider.ProbeLog:
+		re, err := regexp.Compile(pc.Pattern)
+		if err != nil {
+			res.Error = "pattern: " + err.Error()
+			return &brokenProbe{res: res}
+		}
+		return newLogProbe(res, expandHome(pc.Path), re, iv(r.ReadyPoll))
+	case provider.ProbeCommand:
+		return &commandProbe{res: res, every: iv(r.ReadyPoll * 4), poll: r.ReadyPoll, command: pc.Command, shell: pc.Shell,
+			timeout: max(10*time.Second, iv(0)*5)}
+	}
+	res.Error = "unknown probe type"
+	return &brokenProbe{res: res}
+}
+
+// brokenProbe never matches (a configuration the runner cannot use).
+type brokenProbe struct{ res *ProbeResult }
+
+func (p *brokenProbe) level() bool             { return false }
+func (p *brokenProbe) interval() time.Duration { return time.Hour }
+func (p *brokenProbe) check(*probeEnv) bool    { return false }
+func (p *brokenProbe) result() *ProbeResult    { return p.res }
+func (p *brokenProbe) close()                  {}
+
+// windowProbe: fullscreen and window.
+type windowProbe struct {
+	res        *ProbeResult
+	every      time.Duration
+	fullscreen bool
+	title      *regexp.Regexp
+	anyOwner   bool
+}
+
+func (p *windowProbe) level() bool             { return true }
+func (p *windowProbe) interval() time.Duration { return p.every }
+func (p *windowProbe) result() *ProbeResult    { return p.res }
+func (p *windowProbe) close()                  {}
+func (p *windowProbe) check(e *probeEnv) bool {
+	if e.display == nil {
+		if e.dispErr != nil {
+			p.res.Error = e.dispErr.Error()
+		}
+		return false
+	}
+	if !p.anyOwner && len(e.pids) == 0 {
+		p.res.State = display.None.String()
+		return false
+	}
+	p.res.Checks++
+	st, err := e.display.Windows(display.Query{PIDs: e.pids, Title: p.title, AnyOwner: p.anyOwner})
+	if err != nil {
+		p.res.Error = err.Error()
+		st = display.None
+	}
+	p.res.State = st.String()
+	if p.fullscreen {
+		return st == display.Fullscreen
+	}
+	return st >= display.Shown
+}
+
+// imageProbe compares a region of the display with the reference.
+type imageProbe struct {
+	res       *ProbeResult
+	every     time.Duration
+	region    imgmatch.Region
+	tmpl      imgmatch.Gray
+	threshold float64
+}
+
+func (p *imageProbe) level() bool             { return true }
+func (p *imageProbe) interval() time.Duration { return p.every }
+func (p *imageProbe) result() *ProbeResult    { return p.res }
+func (p *imageProbe) close()                  {}
+func (p *imageProbe) check(e *probeEnv) bool {
+	if e.display == nil {
+		if e.dispErr != nil {
+			p.res.Error = e.dispErr.Error()
+		}
+		return false
+	}
+	p.res.Checks++
+	img, err := e.display.Capture(p.region)
+	if err != nil {
+		p.res.Error = err.Error()
+		return false
+	}
+	s := round3(imgmatch.Match(p.tmpl, img))
+	p.res.Score = &s
+	if p.res.BestScore == nil || s > *p.res.BestScore {
+		b := s
+		p.res.BestScore = &b
+	}
+	return s >= p.threshold
+}
+
+func round3(f float64) float64 { return float64(int(f*1000+0.5)) / 1000 }
+
+// logProbe tails a file from where it ended at the launch.
+type logProbe struct {
+	res     *ProbeResult
+	every   time.Duration
+	path    string
+	re      *regexp.Regexp
+	offset  int64
+	partial []byte
+}
+
+// maxLogRead bounds what one check reads (a game spamming its log).
+const maxLogRead = 1 << 20
+
+func newLogProbe(res *ProbeResult, path string, re *regexp.Regexp, every time.Duration) *logProbe {
+	p := &logProbe{res: res, every: every, path: path, re: re}
+	if fi, err := os.Stat(path); err == nil {
+		p.offset = fi.Size() // only what the game writes from now on
+	}
+	return p
+}
+
+func (p *logProbe) level() bool             { return false }
+func (p *logProbe) interval() time.Duration { return p.every }
+func (p *logProbe) result() *ProbeResult    { return p.res }
+func (p *logProbe) close()                  {}
+func (p *logProbe) check(*probeEnv) bool {
+	p.res.Checks++
+	f, err := os.Open(p.path)
+	if err != nil {
+		p.res.Error = err.Error()
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		p.res.Error = err.Error()
+		return false
+	}
+	p.res.Error = ""
+	if fi.Size() < p.offset { // truncated or replaced: start over
+		p.offset, p.partial = 0, nil
+	}
+	if fi.Size() == p.offset {
+		return false
+	}
+	buf := make([]byte, min(fi.Size()-p.offset, maxLogRead))
+	n, err := f.ReadAt(buf, p.offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		p.res.Error = err.Error()
+		return false
+	}
+	p.offset += int64(n)
+	data := append(p.partial, buf[:n]...)
+	lines := bytes.Split(data, []byte{'\n'})
+	p.partial = append([]byte(nil), lines[len(lines)-1]...)
+	if len(p.partial) > maxLogRead {
+		p.partial = nil
+	}
+	for _, l := range lines[:len(lines)-1] {
+		if p.re.Match(bytes.TrimRight(l, "\r")) {
+			return true
+		}
+	}
+	// A line still being written can already match.
+	return p.re.Match(p.partial)
+}
+
+// commandProbe runs a command until it exits with 0. A run that is still
+// going is waited for, never started twice.
+type commandProbe struct {
+	res     *ProbeResult
+	every   time.Duration
+	poll    time.Duration // while a run is going: how often to look for its end
+	command string
+	shell   bool
+	timeout time.Duration
+	running chan error
+	cancel  context.CancelFunc
+}
+
+func (p *commandProbe) level() bool { return false }
+func (p *commandProbe) interval() time.Duration {
+	if p.running != nil {
+		return p.poll
+	}
+	return p.every
+}
+func (p *commandProbe) result() *ProbeResult { return p.res }
+func (p *commandProbe) close() {
+	if p.cancel != nil {
+		p.cancel()
+	}
+}
+
+func (p *commandProbe) check(e *probeEnv) bool {
+	if p.running != nil {
+		select {
+		case err := <-p.running:
+			p.running = nil
+			p.cancel()
+			if err == nil {
+				p.res.Error = ""
+				return true
+			}
+			p.res.Error = err.Error()
+		default:
+			return false
+		}
+	}
+	argv := provider.SplitArgs(p.command)
+	if p.shell {
+		argv = shellArgv(p.command)
+	}
+	if len(argv) == 0 {
+		p.res.Error = "empty command"
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	pids := make([]string, len(e.pids))
+	for i, pid := range e.pids {
+		pids[i] = strconv.Itoa(pid)
+	}
+	cmd.Env = append(append(os.Environ(), e.plan.Env...),
+		"SUNLIGHT_PROVIDER="+e.plan.Provider, "SUNLIGHT_GAME_ID="+e.plan.GameID,
+		"SUNLIGHT_PIDS="+strings.Join(pids, " "))
+	cmd.Dir = e.plan.Dir
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	p.res.Checks++
+	if err := cmd.Start(); err != nil {
+		cancel()
+		p.res.Error = err.Error()
+		return false
+	}
+	p.cancel = cancel
+	ch := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		if err != nil {
+			if msg := strings.TrimSpace(out.String()); msg != "" {
+				if len(msg) > 200 {
+					msg = msg[:200]
+				}
+				err = fmt.Errorf("%w: %s", err, msg)
+			}
+		}
+		ch <- err
+	}()
+	p.running = ch
+	return false
+}
+
+func shellArgv(s string) []string {
+	if runtime.GOOS == "windows" {
+		return []string{"cmd", "/C", s}
+	}
+	return []string{"sh", "-c", s}
+}
+
+// expandHome turns a leading "~/" into the home directory.
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
 }

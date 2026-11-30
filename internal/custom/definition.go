@@ -65,6 +65,10 @@ type Definition struct {
 	// SteamShortcutArt uses the artwork Steam ROM Manager (or the user)
 	// gave to a Steam shortcut pointing at the same file.
 	SteamShortcutArt *bool `json:"steam_shortcut_art,omitempty"`
+	// Ready says when a game counts as on screen (game.ready) for every
+	// game of the provider; entries can replace it. Default: a full screen
+	// window of the game.
+	Ready *provider.ReadyConfig `json:"ready,omitempty"`
 }
 
 // ScanRoot is a folder searched for game files.
@@ -117,6 +121,8 @@ type Entry struct {
 	SteamGridDBID int `json:"steamgriddb_id,omitempty"`
 	// Artwork values are URLs or absolute paths of local images.
 	Artwork provider.Artwork `json:"artwork,omitzero"`
+	// Ready replaces the provider's ready detection for this game.
+	Ready *provider.ReadyConfig `json:"ready,omitempty"`
 }
 
 func boolOr(p *bool, def bool) bool {
@@ -156,6 +162,11 @@ func (d *Definition) Validate(reserved func(string) bool) error {
 		}
 	}
 	checkTemplate("command", d.Command)
+	if d.Ready != nil {
+		if err := d.Ready.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("ready: %w", err))
+		}
+	}
 	for i, r := range d.Scan {
 		where := fmt.Sprintf("scan[%d]", i)
 		if !filepath.IsAbs(r.Path) {
@@ -191,6 +202,11 @@ func (d *Definition) Validate(reserved func(string) bool) error {
 		}
 		if seen[id] {
 			errs = append(errs, fmt.Errorf("%s: duplicate id %q", where, id))
+		}
+		if e.Ready != nil {
+			if err := e.Ready.Validate(); err != nil {
+				errs = append(errs, fmt.Errorf("%s: ready: %w", where, err))
+			}
 		}
 		seen[id] = true
 		checkTemplate(where+".command", e.Command)

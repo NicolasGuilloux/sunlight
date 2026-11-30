@@ -395,12 +395,12 @@ async function route(soft = false) {
   const r = parseHash();
   state.route = r;
   for (const a of document.querySelectorAll("[data-nav]")) {
-    const section = { game: "library", edit: "library", media: "library", provider: "providers" }[r.name] || r.name;
+    const section = { game: "library", edit: "library", media: "library", ready: "library", provider: "providers" }[r.name] || r.name;
     a.classList.toggle("active", a.dataset.nav === section);
   }
   const view = document.getElementById("view");
   if (!view) return;
-  const views = { library: viewLibrary, game: viewGame, edit: viewGameEdit, media: viewMedia, providers: viewProviders, provider: viewProviderEdit,
+  const views = { library: viewLibrary, game: viewGame, edit: viewGameEdit, media: viewMedia, ready: viewReady, providers: viewProviders, provider: viewProviderEdit,
     activity: viewActivity, devices: viewDevices, system: viewSystem, logs: viewLogs, settings: viewSettings };
   const fn = views[r.name] || viewLibrary;
   const seq = ++routeSeq;
@@ -677,6 +677,10 @@ async function viewGame(r) {
   if (state.session) {
     secondary.push(h("a", { class: "btn large", href: `#/media/${encodeURIComponent(g.provider)}/${encodeURIComponent(g.id)}`,
       title: "Choose the artwork among what SteamGridDB, IGDB and the provider offer, and the games they come from" }, icon("image"), "Artwork"));
+    if (caps.launch) {
+      secondary.push(h("a", { class: "btn large", href: `#/ready/${encodeURIComponent(g.provider)}/${encodeURIComponent(g.id)}`,
+        title: "How Sunlight knows the game is on screen after a launch: full screen window, title, reference image, log line or command" }, icon("clock"), "Ready detection"));
+    }
   }
   if (caps.edit) {
     // A game found by a folder scan has a library; it can be hidden, and
@@ -1108,6 +1112,237 @@ async function viewMedia(r) {
       h("div", { class: "section" }, artworkPanel()),
       h("div", { class: "form-actions" }, save, h("a", { class: "btn", href: gameHash }, dirty() ? "Cancel" : "Back to the game"),
         h("span", { class: "grow" }), dirty() ? h("span", { class: "muted small unsaved" }, "Unsaved changes") : null));
+    if (root.isConnected) window.scrollTo(0, y);
+  }
+
+  draw();
+  return root;
+}
+
+// ---------------------------------------------------------------------------
+// Ready detection: how `sunlight launch` decides that a launched game is on
+// screen (event game.ready). Probes: the game's window in full screen (the
+// default), a window title, a reference image, a log line, a command.
+
+const probeKinds = [
+  ["fullscreen", "Full screen", "A window of the game (or titled like the pattern) covers the screen."],
+  ["window", "Window", "A window of the game (or titled like the pattern) is shown, in full screen or not."],
+  ["image", "Image", "A part of the screen looks like a reference image (a menu, a logo)."],
+  ["log", "Log line", "A line matching a pattern is written to a file after the launch."],
+  ["command", "Command", "A command, run again and again, exits with 0."],
+];
+
+// uploadImage posts a screenshot file as the raw body.
+async function uploadImage(file) {
+  const resp = await fetch("/v1/manage/ready/upload", {
+    method: "POST", credentials: "same-origin", body: file,
+    headers: { Accept: "application/json", "Content-Type": file.type || "application/octet-stream", "X-Sunlight-CSRF": state.session ? state.session.csrf : "" },
+  });
+  let data = null;
+  try { data = await resp.json(); } catch { /* empty body */ }
+  if (!resp.ok) throw new APIError(resp.status, data && data.error ? data.error.code : "http", data && data.error ? data.error.message : `HTTP ${resp.status}`);
+  return data;
+}
+
+async function viewReady(r) {
+  const [pid, id] = r.parts;
+  const enc = encodeURIComponent;
+  const base = `/v1/manage/games/${enc(pid)}/${enc(id)}/ready`;
+  const gameHash = `#/game/${enc(pid)}/${enc(id)}`;
+  const [info0, game] = await Promise.all([api("GET", base), api("GET", `/v1/games/${enc(pid)}/${enc(id)}`).catch(() => ({ name: id }))]);
+  let info = info0;
+  const copy = (v) => JSON.parse(JSON.stringify(v || {}));
+  // cfg is what "Save" stores: the override, or a copy of the default to edit.
+  let cfg = copy(info.override || info.default);
+  let saved = JSON.stringify(cfg);
+  let results = null; // the last test, by probe index
+  let testing = false;
+  let crop = null; // {index, grab, region, busy}
+  const root = h("div", { class: "page ready-page" });
+  const dirty = () => JSON.stringify(cfg) !== saved;
+  const unsaved = h("span", { class: "muted small unsaved" });
+  const touch = () => { unsaved.textContent = dirty() ? "Unsaved changes" : ""; saveBtn.disabled = !dirty(); };
+  const saveBtn = h("button", { class: "btn primary", onclick: async (e) => {
+    const res = await act(e.currentTarget, () => api("PUT", base, cfg), "Ready detection saved");
+    if (res) { info = res; cfg = copy(res.override || res.default); saved = JSON.stringify(cfg); draw(); }
+  } }, icon("check"), "Save");
+
+  const num = (obj, key, attrs) => h("input", { type: "number", value: obj[key] ?? "", ...attrs,
+    oninput: (e) => { const v = e.target.value.trim(); if (v === "") delete obj[key]; else obj[key] = Number(v); touch(); } });
+  const text = (obj, key, attrs) => h("input", { type: "text", value: obj[key] || "", spellcheck: "false", ...attrs,
+    oninput: (e) => { const v = e.target.value.trim(); if (v === "") delete obj[key]; else obj[key] = v; touch(); } });
+  const field = (label, input, help, wide) => h("label", { class: `field${wide ? " wide" : ""}` }, h("span", {}, label), input, help ? h("small", { class: "muted" }, help) : null);
+
+  function resultChip(i) {
+    const res = results && results[i];
+    if (!res) return null;
+    const score = res.score !== undefined ? ` · score ${res.score.toFixed(3)}${res.threshold ? ` / ${res.threshold}` : ""}` : "";
+    if (res.error) return h("div", { class: "small error" }, icon("alert"), " ", res.error, score);
+    if (res.note && !res.matched && res.score === undefined && res.type !== "log") return h("div", { class: "small muted" }, icon("info"), " ", res.note);
+    return h("div", { class: `small ${res.matched ? "ok-text" : "warn"}` }, icon(res.matched ? "check" : "x"), " ",
+      res.matched ? "Matches now" : "Does not match now", score, res.note ? h("span", { class: "muted" }, ` (${res.note})`) : null);
+  }
+
+  function cropEditor(p) {
+    const g = crop.grab;
+    const sel = h("div", { class: "crop-sel" });
+    const place = () => {
+      const rg = crop.region;
+      sel.style.display = rg && rg.w > 0 ? "block" : "none";
+      if (rg) Object.assign(sel.style, { left: `${rg.x * 100}%`, top: `${rg.y * 100}%`, width: `${rg.w * 100}%`, height: `${rg.h * 100}%` });
+      saveRef.disabled = !(crop.region && crop.region.w > 0.005 && crop.region.h > 0.005) || crop.busy;
+      size.textContent = crop.region && crop.region.w ? `${Math.round(crop.region.w * g.width)}×${Math.round(crop.region.h * g.height)} px` : "Drag over the image to select the part to look for.";
+    };
+    const clamp = (v) => Math.min(1, Math.max(0, v));
+    const pic = h("img", { src: g.image, alt: "Screen", draggable: "false" });
+    const box = h("div", { class: "crop-box" }, pic, sel);
+    let start = null;
+    const at = (e) => { const b = pic.getBoundingClientRect(); return [clamp((e.clientX - b.left) / b.width), clamp((e.clientY - b.top) / b.height)]; };
+    box.addEventListener("pointerdown", (e) => { e.preventDefault(); box.setPointerCapture(e.pointerId); start = at(e); crop.region = { x: start[0], y: start[1], w: 0, h: 0 }; place(); });
+    box.addEventListener("pointermove", (e) => {
+      if (!start) return;
+      const [x, y] = at(e);
+      crop.region = { x: Math.min(x, start[0]), y: Math.min(y, start[1]), w: Math.abs(x - start[0]), h: Math.abs(y - start[1]) };
+      place();
+    });
+    box.addEventListener("pointerup", () => { start = null; });
+    const size = h("span", { class: "muted small" });
+    const saveRef = h("button", { class: "btn primary small", type: "button", onclick: async (e) => {
+      const rg = crop.region;
+      const round = (v) => Math.round(v * 10000) / 10000;
+      const region = { x: round(rg.x), y: round(rg.y), w: round(rg.w), h: round(rg.h) };
+      const res = await act(e.currentTarget, () => api("POST", `${base}/reference`, { grab_id: g.grab_id, region }), "Reference saved: save the page to use it");
+      if (!res) return;
+      p.image = res.image; p.region = res.region; crop = null; touch(); draw();
+    } }, icon("check"), "Use this part as the reference");
+    place();
+    return h("div", { class: "stack tight crop" },
+      h("p", { class: "muted small" }, `Screen ${g.width}×${g.height}. Select a part that only shows once the game is ready (a menu title, a logo): the same part of the screen is compared during a launch, at any resolution.`),
+      box,
+      h("div", { class: "row" }, saveRef, h("button", { class: "btn small ghost", type: "button", onclick: () => { crop = null; draw(); } }, "Cancel"), size));
+  }
+
+  async function grabFor(i, how, input) {
+    try {
+      crop = { index: i, busy: true, grab: null, region: null }; draw();
+      const g = how === "upload" ? await uploadImage(input) : await api("POST", "/v1/manage/ready/grab");
+      const p = cfg.probes[i];
+      crop = { index: i, grab: g, region: p.region ? { ...p.region } : null, busy: false };
+    } catch (e) {
+      toast(e.message, "error");
+      crop = null;
+    }
+    draw();
+  }
+
+  function probeFields(p, i) {
+    const t = p.type;
+    if (t === "fullscreen" || t === "window") {
+      return [
+        field("Whose windows", h("select", { onchange: (e) => { if (e.target.value === "any") p.owner = "any"; else delete p.owner; touch(); draw(); } },
+          h("option", { value: "game", selected: p.owner !== "any" }, "The game's processes"),
+          h("option", { value: "any", selected: p.owner === "any" }, "Any process (a title is required)")),
+        "Any process: for games started by a launcher or a client that is already running, like Steam Big Picture."),
+        field("Title (regular expression)", text(p, "title", { class: "mono", placeholder: p.owner === "any" ? "^Steam Big Picture Mode$" : "optional, e.g. ^Ocarina" }),
+          "Only windows whose title matches. (?i) at the start ignores case."),
+      ];
+    }
+    if (t === "image") {
+      const ref = p.image ? (p.image.startsWith("/") ? h("div", { class: "mono small" }, p.image)
+        : h("img", { class: "ready-ref", src: `/v1/manage/ready/images/${enc(p.image)}`, alt: "Reference image" })) : h("div", { class: "muted small" }, "No reference image yet.");
+      const file = h("input", { type: "file", accept: "image/png,image/jpeg", class: "hidden", onchange: (e) => { if (e.target.files[0]) grabFor(i, "upload", e.target.files[0]); } });
+      const rg = p.region;
+      return [
+        h("div", { class: "wide stack tight" },
+          h("div", { class: "row" }, ref, rg ? h("span", { class: "muted small" }, `Region x ${(rg.x * 100).toFixed(1)}% y ${(rg.y * 100).toFixed(1)}% · ${(rg.w * 100).toFixed(1)}% × ${(rg.h * 100).toFixed(1)}% of the screen`) : p.image ? h("span", { class: "muted small" }, "Whole screen") : null),
+          crop && crop.index === i ? (crop.busy ? h("div", { class: "muted small" }, "Capturing…") : cropEditor(p)) :
+            h("div", { class: "row" },
+              h("button", { class: "btn small", type: "button", title: "Capture what the PC shows now: start the game and wait for the screen to look for", onclick: () => grabFor(i, "grab") }, icon("image"), "Grab the PC's screen"),
+              h("button", { class: "btn small", type: "button", onclick: () => file.click() }, icon("download"), "Upload a screenshot"), file)),
+        field("Threshold", num(p, "threshold", { min: "0.5", max: "1", step: "0.01", placeholder: "0.9" }), "Similarity from 0 to 1 needed (0.9 by default). Test shows the current score."),
+      ];
+    }
+    if (t === "log") {
+      return [
+        field("File", text(p, "path", { class: "mono", placeholder: "~/.local/share/emulator/log.txt" }), "Absolute path, ~/ for the home folder. Only what is written after the launch counts."),
+        field("Pattern (regular expression)", text(p, "pattern", { class: "mono", placeholder: "Boot finished" })),
+      ];
+    }
+    if (t === "command") {
+      return [
+        field("Command", text(p, "command", { class: "mono", placeholder: "curl -sf http://localhost:8080/ready" }), "Ready when it exits with 0. It gets SUNLIGHT_PROVIDER, SUNLIGHT_GAME_ID and SUNLIGHT_PIDS.", true),
+        h("label", { class: "check field-bool" }, h("input", { type: "checkbox", checked: Boolean(p.shell), onchange: (e) => { if (e.target.checked) p.shell = true; else delete p.shell; touch(); } }),
+          h("span", {}, "Run with the shell", h("small", { class: "muted" }, " (sh -c, cmd /C on Windows)"))),
+        field("Every (ms)", num(p, "interval_ms", { min: "100", step: "100", placeholder: "1000" })),
+      ];
+    }
+    return [];
+  }
+
+  function probeCard(p, i) {
+    const [, label, help] = probeKinds.find(([k]) => k === p.type) || [p.type, p.type, ""];
+    return h("div", { class: "panel stack probe" },
+      h("div", { class: "panel-head" },
+        h("h3", {}, icon({ image: "image", log: "terminal", command: "terminal" }[p.type] || "gamepad"), label),
+        h("div", { class: "row" },
+          h("select", { "aria-label": "Probe type", onchange: (e) => { cfg.probes[i] = { type: e.target.value }; crop = null; touch(); draw(); } },
+            probeKinds.map(([k, l]) => h("option", { value: k, selected: k === p.type }, l))),
+          h("button", { class: "btn small danger icon-only", type: "button", title: "Remove", "aria-label": "Remove", onclick: () => { cfg.probes.splice(i, 1); if (!cfg.probes.length) delete cfg.probes; crop = null; touch(); draw(); } }, icon("trash")))),
+      h("p", { class: "muted small" }, help),
+      h("div", { class: "form-grid" }, probeFields(p, i)),
+      resultChip(i));
+  }
+
+  function draw() {
+    const y = window.scrollY;
+    const probes = cfg.probes || [];
+    const def = !info.override;
+    const timeoutHint = String(info.timeout_seconds && !cfg.timeout_seconds ? info.timeout_seconds : 120);
+    const general = h("section", { class: "panel stack" },
+      h("h3", {}, icon("settings"), "When is the game ready?"),
+      h("label", { class: "check field-bool" }, h("input", { type: "checkbox", checked: Boolean(cfg.immediate), onchange: (e) => { if (e.target.checked) { cfg.immediate = true; delete cfg.probes; } else delete cfg.immediate; touch(); draw(); } }),
+        h("span", {}, "Ready at once", h("small", { class: "muted" }, " Nothing to wait for (a desktop, a tool): no probe."))),
+      cfg.immediate ? null : h("div", { class: "form-grid" },
+        field("Combine the probes", h("select", { onchange: (e) => { if (e.target.value === "all") cfg.match = "all"; else delete cfg.match; touch(); } },
+          h("option", { value: "any", selected: cfg.match !== "all" }, "Any probe is enough"),
+          h("option", { value: "all", selected: cfg.match === "all" }, "Every probe at the same time"))),
+        field("Give up after (seconds)", num(cfg, "timeout_seconds", { min: "1", max: "3600", placeholder: timeoutHint }),
+          "Then the event says timeout: clients do not show the stream by themselves, they offer to show it anyway."),
+        field("Steady for (ms)", num(cfg, "debounce_ms", { min: "0", max: "60000", step: "50", placeholder: "750" }),
+          "Window and image probes must hold this long, so a splash screen does not count.")));
+    const list = cfg.immediate ? [] : probes.map(probeCard);
+    const addRow = cfg.immediate ? null : h("div", { class: "row" }, h("span", { class: "muted small" }, probes.length ? "Add a probe:" : "No probe: the game's window in full screen (the default). Add a probe:"),
+      probeKinds.map(([k, l]) => h("button", { class: "btn small", type: "button", disabled: probes.length >= 8, onclick: () => {
+        cfg.probes = [...probes, { type: k }]; touch(); draw();
+      } }, icon("plus"), l)));
+    const testBtn = h("button", { class: "btn", disabled: testing, title: "Check these probes now against the PC's screen, files and commands", onclick: async () => {
+      testing = true; draw();
+      try {
+        const res = await api("POST", `${base}/test`, cfg);
+        results = res.probes;
+        if (!probes.length && !cfg.immediate) toast(res.probes[0] && res.probes[0].note ? res.probes[0].note : "Default probe tested", "");
+        if (!res.display) toast(`No display from the server: ${res.display_error || "unknown"}`, "error");
+      } catch (e) { toast(e.message, "error"); }
+      testing = false; draw();
+    } }, icon("search"), testing ? "Testing…" : "Test now");
+    unsaved.textContent = dirty() ? "Unsaved changes" : "";
+    saveBtn.disabled = !dirty();
+    clear(root).append(
+      h("a", { class: "back", href: gameHash }, icon("back"), game.name || id),
+      h("div", { class: "page-head" },
+        h("div", {}, h("h1", {}, "Ready detection"),
+          h("div", { class: "sub" }, "How Sunlight knows that ", game.name || id, " is on screen after a launch, so clients reveal the stream at the right time. ",
+            def ? "This game uses its provider's settings." : "This game has its own settings.")),
+        h("div", { class: "actions" }, testBtn,
+          def ? null : h("button", { class: "btn ghost", title: "Forget this game's settings and use the provider's", onclick: async (e) => {
+            if (!window.confirm("Use the provider's ready detection for this game?")) return;
+            const res = await act(e.currentTarget, () => api("DELETE", base), "Back to the provider's settings");
+            if (res) { info = res; cfg = copy(res.default); saved = JSON.stringify(cfg); results = null; draw(); }
+          } }, icon("refresh"), "Provider's settings"))),
+      general,
+      list.length ? h("div", { class: "stack section" }, list) : null,
+      addRow ? h("div", { class: "section" }, addRow) : null,
+      h("div", { class: "form-actions" }, saveBtn, h("a", { class: "btn", href: gameHash }, dirty() ? "Cancel" : "Back to the game"), h("span", { class: "grow" }), unsaved));
     if (root.isConnected) window.scrollTo(0, y);
   }
 

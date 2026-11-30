@@ -44,10 +44,22 @@ Provider fields:
     steam_appid (exact SteamGridDB artwork match, and Steam store metadata, when the game exists on Steam),
     igdb_id (the IGDB game to take the metadata from, when the name search picks the wrong one or none),
     steamgriddb_id (the SteamGridDB game to take the artwork from, the id in its steamgriddb.com/game/... URL),
-    artwork: {portrait (2:3 cover), portrait_clean (2:3 cover without the logo or title), hero (wide background), logo (transparent), header (wide 460x215), icon}: http(s) URLs or absolute file paths.
+    artwork: {portrait (2:3 cover), portrait_clean (2:3 cover without the logo or title), hero (wide background), logo (transparent), header (wide 460x215), icon}: http(s) URLs or absolute file paths,
+    ready (replaces the provider's ready detection for this game, see "ready").
   An entry whose id is the id of a scanned game completes that game (better name, artwork, tags...).
 - hidden: game ids not to list.
 - steam_shortcut_art: true reuses the artwork of a Steam shortcut (added by Steam ROM Manager) whose command mentions the game file.
+- ready: when a launched game counts as on screen (event game.ready; Moonshine shows a loading screen until then). Default: a full
+  screen window of the game. Object: {"match": "any"|"all" (default any), "timeout_seconds": n (detection gives up, reason "timeout";
+  default: the server's, 120 s), "debounce_ms": n (750: fullscreen, window and image probes must hold that long), "probes": [...]}.
+  Probes (each {"type": ...}):
+    {"type": "fullscreen", "title": "regex", "owner": "game"|"any"}: a window of the game covers the display (owner "any": any window whose title matches);
+    {"type": "window", "title": "regex", "owner": ...}: a window of the game is visible (at least 160x120), optionally with a matching title;
+    {"type": "image", "image": "<name in data-dir/ready or absolute path>", "region": {"x","y","w","h"} (fractions 0-1), "threshold": 0.9}:
+      the region looks like the reference image (a crop of a screenshot of the ready screen; easiest made in the web UI, Ready page of a game);
+    {"type": "log", "path": "~/.config/emu/log.txt", "pattern": "regex"}: a line written after the launch matches;
+    {"type": "command", "command": "...", "shell": false}: a command exits with 0 (SUNLIGHT_PIDS, SUNLIGHT_GAME_ID in its environment).
+  Every probe takes "interval_ms". Per game, set_ready overrides it for any provider (Steam included).
 
 Artwork: without explicit artwork, SteamGridDB is searched by name when Sunlight has a SteamGridDB key.
 Metadata: games of custom providers are completed automatically (description, developers, publishers, release date,

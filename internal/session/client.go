@@ -100,8 +100,8 @@ func (c Client) Launch(ctx context.Context, providerID, id string, vars map[stri
 		if err := cn.send(Message{Type: MsgStarted, PID: pid, Session: reply.Session}); err != nil {
 			log.Warn("report start", "err", err)
 		}
-	}, func(reason string) {
-		if err := cn.send(Message{Type: MsgReady, Reason: reason, Session: reply.Session}); err != nil {
+	}, func(reason string, d Detection) {
+		if err := cn.send(Message{Type: MsgReady, Reason: reason, Detection: &d, Session: reply.Session}); err != nil {
 			log.Debug("report ready", "err", err)
 		}
 	}, time.Duration(reply.ReadyTimeoutMS)*time.Millisecond, stop)

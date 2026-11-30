@@ -130,9 +130,16 @@ func (p *Provider) LaunchPlan(ctx context.Context, id string, _ provider.Sunshin
 		plan.StopCommand = []string{p.cfg.SteamCmd, steam.CloseBigPictureURI}
 		plan.Detach = true
 		plan.Watch.CloseURI = steam.CloseBigPictureURI
-		plan.Ready.WindowTitle = BigPictureWindowTitle
+		plan.Ready.Probes = []provider.ReadyProbe{{Type: provider.ProbeFullscreen, Owner: "any",
+			Title: "(?i)^" + BigPictureWindowTitle + "$"}}
 	}
 	return plan, nil
+}
+
+// ReadyDefault implements provider.ReadyDefaults.
+func (p *Provider) ReadyDefault(ctx context.Context, id string) (provider.ReadyConfig, error) {
+	plan, err := p.LaunchPlan(ctx, id, provider.SunshineEnv{})
+	return plan.Ready, err
 }
 
 // StopOrphan ends a held shortcut whose runner is gone (session manager

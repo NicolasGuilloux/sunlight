@@ -2,131 +2,90 @@ package session
 
 import (
 	"errors"
+	"image"
+	"image/color"
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/NicolasGuilloux/sunlight/internal/display"
+	"github.com/NicolasGuilloux/sunlight/internal/imgmatch"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
 
-func TestReadyStateDebounce(t *testing.T) {
-	t0 := time.Unix(1000, 0)
-	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
-	s := readyState{debounce: 750 * time.Millisecond, settle: 5 * time.Second}
-
-	if r := s.observe(WindowNone, at(0)); r != "" {
-		t.Fatalf("no window: %q", r)
-	}
-	// A splash flashes full screen for 500 ms, then disappears.
-	for _, ms := range []int{100, 350, 600} {
-		if r := s.observe(WindowFullscreen, at(ms)); r != "" {
-			t.Fatalf("splash at %d ms: %q", ms, r)
-		}
-	}
-	if r := s.observe(WindowNone, at(850)); r != "" {
-		t.Fatalf("splash gone: %q", r)
-	}
-	// The game goes full screen and stays: ready after the debounce.
-	if r := s.observe(WindowFullscreen, at(1000)); r != "" {
-		t.Fatalf("first full screen sample: %q", r)
-	}
-	if r := s.observe(WindowFullscreen, at(1500)); r != "" {
-		t.Fatalf("full screen for 500 ms: %q", r)
-	}
-	if r := s.observe(WindowFullscreen, at(1750)); r != ReadyFullscreen {
-		t.Fatalf("full screen for 750 ms: %q", r)
-	}
-}
-
-func TestReadyStateFullscreenInterruptedByWindow(t *testing.T) {
-	t0 := time.Unix(1000, 0)
-	s := readyState{debounce: time.Second, settle: 5 * time.Second}
-	s.observe(WindowFullscreen, t0)
-	s.observe(WindowShown, t0.Add(900*time.Millisecond)) // left full screen: debounce starts over
-	if r := s.observe(WindowFullscreen, t0.Add(1100*time.Millisecond)); r != "" {
-		t.Fatalf("debounce not reset: %q", r)
-	}
-	if r := s.observe(WindowFullscreen, t0.Add(2100*time.Millisecond)); r != ReadyFullscreen {
-		t.Fatalf("got %q", r)
-	}
-}
-
-func TestReadyStateWindowSettle(t *testing.T) {
-	t0 := time.Unix(1000, 0)
-	s := readyState{debounce: 750 * time.Millisecond, settle: 5 * time.Second}
-	if r := s.observe(WindowShown, t0); r != "" {
-		t.Fatalf("first window sample: %q", r)
-	}
-	// A launcher window that goes away does not count.
-	s.observe(WindowShown, t0.Add(3*time.Second))
-	s.observe(WindowNone, t0.Add(4*time.Second))
-	if r := s.observe(WindowShown, t0.Add(6*time.Second)); r != "" {
-		t.Fatalf("settle not reset after the window went away: %q", r)
-	}
-	if r := s.observe(WindowShown, t0.Add(10*time.Second)); r != "" {
-		t.Fatalf("window for 4 s: %q", r)
-	}
-	if r := s.observe(WindowShown, t0.Add(11*time.Second)); r != ReadyWindow {
-		t.Fatalf("window for 5 s: %q", r)
-	}
-}
-
-// fakeWindows is a WindowInspector whose state the test sets.
-type fakeWindows struct {
+// fakeDisplay is a display.Display whose windows and screen the test sets.
+type fakeDisplay struct {
 	mu      sync.Mutex
-	st      WindowState
+	st      display.State
 	err     error
-	queries []WindowQuery
+	screen  image.Image
+	queries []display.Query
+	regions []imgmatch.Region
 	closed  bool
 }
 
-func (f *fakeWindows) set(st WindowState) { f.mu.Lock(); f.st = st; f.mu.Unlock() }
-func (f *fakeWindows) Inspect(q WindowQuery) (WindowState, error) {
+func (f *fakeDisplay) set(st display.State) { f.mu.Lock(); f.st = st; f.mu.Unlock() }
+func (f *fakeDisplay) show(img image.Image) { f.mu.Lock(); f.screen = img; f.mu.Unlock() }
+func (f *fakeDisplay) Windows(q display.Query) (display.State, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.queries = append(f.queries, q)
 	return f.st, f.err
 }
-func (f *fakeWindows) Close() error { f.mu.Lock(); f.closed = true; f.mu.Unlock(); return nil }
-func (f *fakeWindows) lastQuery() (WindowQuery, int) {
+func (f *fakeDisplay) Capture(r imgmatch.Region) (image.Image, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.regions = append(f.regions, r)
+	if f.screen == nil {
+		return nil, errors.New("nothing on screen")
+	}
+	return f.screen, nil
+}
+func (f *fakeDisplay) Close() error { f.mu.Lock(); f.closed = true; f.mu.Unlock(); return nil }
+func (f *fakeDisplay) lastQuery() (display.Query, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.queries) == 0 {
-		return WindowQuery{}, 0
+		return display.Query{}, 0
 	}
 	return f.queries[len(f.queries)-1], len(f.queries)
 }
 
-func readyRunner(w WindowInspector) *Runner {
-	r := &Runner{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Poll: 10 * time.Millisecond, ReadyPoll: 5 * time.Millisecond,
-		ReadyDebounce: 40 * time.Millisecond, ReadySettle: 150 * time.Millisecond, windows: w}
+func readyRunner(d display.Display) *Runner {
+	r := &Runner{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Poll: 10 * time.Millisecond,
+		ReadyPoll: 5 * time.Millisecond, display: d}
 	r.defaults()
 	return r
 }
 
-// watch runs watchReady in the background and returns its reports.
 type watchRun struct {
 	started, done chan struct{}
-	reports       chan string
+	reports       chan readyReport
 	finished      chan struct{}
+}
+
+type readyReport struct {
+	reason string
+	det    Detection
 }
 
 func startWatch(r *Runner, plan provider.LaunchPlan, pids []int, timeout time.Duration) *watchRun {
 	w := &watchRun{started: make(chan struct{}), done: make(chan struct{}),
-		reports: make(chan string, 4), finished: make(chan struct{})}
+		reports: make(chan readyReport, 4), finished: make(chan struct{})}
 	go func() {
 		defer close(w.finished)
 		r.watchReady(readyWatch{plan: plan, pids: func() []int { return pids },
 			started: w.started, done: w.done, timeout: timeout,
-			report: func(reason string) { w.reports <- reason }})
+			report: func(reason string, d Detection) { w.reports <- readyReport{reason, d} }})
 	}()
 	return w
 }
 
-func (w *watchRun) report(t *testing.T, within time.Duration) string {
+func (w *watchRun) report(t *testing.T, within time.Duration) readyReport {
 	t.Helper()
 	select {
 	case r := <-w.reports:
@@ -134,7 +93,16 @@ func (w *watchRun) report(t *testing.T, within time.Duration) string {
 	case <-time.After(within):
 		t.Fatal("no ready report")
 	}
-	return ""
+	return readyReport{}
+}
+
+func (w *watchRun) none(t *testing.T, during time.Duration) {
+	t.Helper()
+	select {
+	case r := <-w.reports:
+		t.Fatalf("unexpected report %+v", r)
+	case <-time.After(during):
+	}
 }
 
 func (w *watchRun) finish(t *testing.T) {
@@ -146,172 +114,342 @@ func (w *watchRun) finish(t *testing.T) {
 	}
 	select {
 	case r := <-w.reports:
-		t.Fatalf("extra report %q", r)
+		t.Fatalf("extra report %+v", r)
 	default:
 	}
 }
 
-var gamePlan = provider.LaunchPlan{Name: "Game", Watch: provider.Watch{Kind: provider.WatchSteam, SteamAppID: 570}}
+func plan(cfg provider.ReadyConfig) provider.LaunchPlan {
+	return provider.LaunchPlan{Provider: "steam", GameID: "570", Name: "Game",
+		Watch: provider.Watch{Kind: provider.WatchSteam, SteamAppID: 570}, Ready: cfg}
+}
 
-func TestWatchReadyFullscreen(t *testing.T) {
-	f := &fakeWindows{}
-	w := startWatch(readyRunner(f), gamePlan, []int{200, 202}, 5*time.Second)
-	f.set(WindowFullscreen)
-	time.Sleep(80 * time.Millisecond)
-	// Full screen before the game runs (another game's window, or the
-	// processes not reported yet) is not reported, and not inspected.
-	select {
-	case r := <-w.reports:
-		t.Fatalf("report before the game started: %q", r)
-	default:
-	}
-	if _, n := f.lastQuery(); n != 0 {
+func TestReadyFullscreenDefaultProbe(t *testing.T) {
+	d := &fakeDisplay{}
+	w := startWatch(readyRunner(d), plan(provider.ReadyConfig{DebounceMS: 40}), []int{200, 202}, 5*time.Second)
+	d.set(display.Fullscreen)
+	// Full screen before the game runs is not looked at.
+	w.none(t, 60*time.Millisecond)
+	if _, n := d.lastQuery(); n != 0 {
 		t.Fatalf("inspected %d times before the game started", n)
 	}
 	close(w.started)
-	if r := w.report(t, 2*time.Second); r != ReadyFullscreen {
-		t.Fatalf("reason %q", r)
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyFullscreen || r.det.Match != "any" || len(r.det.Probes) != 1 ||
+		!r.det.Probes[0].Matched || r.det.Probes[0].State != "fullscreen" || r.det.Probes[0].Checks == 0 {
+		t.Fatalf("report %+v", r)
 	}
 	w.finish(t)
-	if q, _ := f.lastQuery(); len(q.PIDs) != 2 || q.PIDs[1] != 202 || q.Title != "" {
+	if q, _ := d.lastQuery(); len(q.PIDs) != 2 || q.PIDs[1] != 202 || q.Title != nil || q.AnyOwner {
 		t.Errorf("query %+v", q)
 	}
-	if !f.closed {
-		t.Error("inspector not closed")
-	}
 }
 
-func TestWatchReadySplashThenWindow(t *testing.T) {
-	f := &fakeWindows{}
-	w := startWatch(readyRunner(f), gamePlan, []int{200}, 5*time.Second)
+func TestReadyDebounceIgnoresSplash(t *testing.T) {
+	d := &fakeDisplay{}
+	w := startWatch(readyRunner(d), plan(provider.ReadyConfig{DebounceMS: 150}), []int{200}, 5*time.Second)
 	close(w.started)
-	f.set(WindowFullscreen)
-	time.Sleep(15 * time.Millisecond) // shorter than the debounce
-	f.set(WindowShown)
-	if r := w.report(t, 2*time.Second); r != ReadyWindow {
-		t.Fatalf("reason %q", r)
+	// A splash flashes full screen for less than the debounce, three times.
+	for range 3 {
+		d.set(display.Fullscreen)
+		time.Sleep(50 * time.Millisecond)
+		d.set(display.Shown)
+		time.Sleep(30 * time.Millisecond)
 	}
-	w.finish(t)
-}
-
-func TestWatchReadyTimeout(t *testing.T) {
-	f := &fakeWindows{}
+	w.none(t, 50*time.Millisecond)
 	start := time.Now()
-	w := startWatch(readyRunner(f), gamePlan, []int{200}, 100*time.Millisecond)
+	d.set(display.Fullscreen)
+	if r := w.report(t, 2*time.Second); r.reason != ReadyFullscreen {
+		t.Fatalf("reason %q", r.reason)
+	}
+	if el := time.Since(start); el < 140*time.Millisecond {
+		t.Errorf("ready after %s, before the debounce", el)
+	}
+	w.finish(t)
+}
+
+func TestReadyWindowNoTimeBasedSettle(t *testing.T) {
+	// A visible window is not "window" ready unless a window probe asks:
+	// the default probe waits for full screen, then times out.
+	d := &fakeDisplay{st: display.Shown}
+	w := startWatch(readyRunner(d), plan(provider.ReadyConfig{DebounceMS: 20}), []int{200}, 200*time.Millisecond)
 	close(w.started)
-	if r := w.report(t, 2*time.Second); r != ReadyTimeout {
-		t.Fatalf("reason %q", r)
-	}
-	if d := time.Since(start); d < 100*time.Millisecond {
-		t.Errorf("timeout after %s", d)
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyTimeout || r.det.Probes[0].State != "shown" || r.det.Probes[0].Matched {
+		t.Fatalf("report %+v", r)
 	}
 	w.finish(t)
-}
 
-func TestWatchReadyTimeoutBeforeTheGameStarts(t *testing.T) {
-	w := startWatch(readyRunner(&fakeWindows{}), gamePlan, nil, 50*time.Millisecond)
-	if r := w.report(t, 2*time.Second); r != ReadyTimeout {
-		t.Fatalf("reason %q", r)
-	}
-	w.finish(t)
-}
-
-func TestWatchReadyInspectorErrorFallsBackToTimeout(t *testing.T) {
-	f := &fakeWindows{err: errors.New("BadWindow"), st: WindowFullscreen}
-	w := startWatch(readyRunner(f), gamePlan, []int{200}, 100*time.Millisecond)
+	// With a window probe and a title, the window is enough.
+	w = startWatch(readyRunner(d), plan(provider.ReadyConfig{DebounceMS: 20,
+		Probes: []provider.ReadyProbe{{Type: "window", Title: "^Main menu$"}}}), []int{200}, 5*time.Second)
 	close(w.started)
-	if r := w.report(t, 2*time.Second); r != ReadyTimeout {
-		t.Fatalf("reason %q", r)
+	if r := w.report(t, 2*time.Second); r.reason != ReadyWindow {
+		t.Fatalf("reason %q", r.reason)
+	}
+	w.finish(t)
+	if q, _ := d.lastQuery(); q.Title == nil || q.Title.String() != "^Main menu$" || q.AnyOwner {
+		t.Errorf("query %+v", q)
+	}
+}
+
+// screen draws a synthetic screen: a title screen (menu) or a loading
+// screen, at any resolution.
+func screen(w, h int, menu bool) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			v := uint8(30 + 60*y/h)
+			if menu && y > h/4 && y < h/3 {
+				v = 230 // banner
+			}
+			if menu && x > w/3 && x < 2*w/3 && y > h/2 && y < h/2+h/10 && (x/(w/30))%2 == 0 {
+				v = 10 // menu text
+			}
+			if !menu && x > w/2-w/20 && x < w/2+w/20 && y > h/2-h/20 && y < h/2+h/20 {
+				v = 200 // spinner
+			}
+			img.Set(x, y, color.RGBA{v, v, v, 255})
+		}
+	}
+	return img
+}
+
+func TestReadyImageProbe(t *testing.T) {
+	ref := imgmatch.Template(screen(1280, 720, true))
+	d := &fakeDisplay{screen: screen(1920, 1080, false), st: display.Fullscreen}
+	region := imgmatch.Region{X: 0, Y: 0, W: 1, H: 1}
+	p := plan(provider.ReadyConfig{DebounceMS: 30, Probes: []provider.ReadyProbe{
+		{Type: "image", Image: "menu.png", Region: &region, Template: &ref}}})
+	w := startWatch(readyRunner(d), p, []int{200}, 5*time.Second)
+	close(w.started)
+	// Full screen loading screen: not the reference.
+	w.none(t, 100*time.Millisecond)
+	d.show(screen(1920, 1080, true))
+	r := w.report(t, 2*time.Second)
+	pr := r.det.Probes[0]
+	if r.reason != ReadyImage || !pr.Matched || pr.Score == nil || *pr.Score < 0.9 || pr.Threshold != 0.9 || pr.BestScore == nil {
+		t.Fatalf("report %+v (%+v)", r, pr)
+	}
+	w.finish(t)
+	d.mu.Lock()
+	if len(d.regions) == 0 || d.regions[0] != region {
+		t.Errorf("regions %v", d.regions)
+	}
+	d.mu.Unlock()
+}
+
+func TestReadyImageWithoutTemplateNeverMatches(t *testing.T) {
+	d := &fakeDisplay{screen: screen(100, 100, true)}
+	p := plan(provider.ReadyConfig{Probes: []provider.ReadyProbe{{Type: "image", Image: "gone.png"}}})
+	w := startWatch(readyRunner(d), p, []int{200}, 100*time.Millisecond)
+	close(w.started)
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyTimeout || r.det.Probes[0].Error == "" || r.det.Probes[0].Matched {
+		t.Fatalf("report %+v", r)
 	}
 	w.finish(t)
 }
 
-func TestWatchReadyNoDisplay(t *testing.T) {
-	// No fake inspector: the platform one. Without a display (no DISPLAY,
-	// or a platform without detection) readiness waits for the deadline.
+func TestReadyLogProbeTailsFromLaunch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "emu.log")
+	// An earlier run left the line in the log: it must not count.
+	os.WriteFile(path, []byte("boot\nGame started: Zelda\n"), 0o644)
+	p := plan(provider.ReadyConfig{Probes: []provider.ReadyProbe{{Type: "log", Path: path, Pattern: `Game started: \w+`}}})
+	w := startWatch(readyRunner(&fakeDisplay{}), p, []int{200}, 5*time.Second)
+	close(w.started)
+	w.none(t, 60*time.Millisecond)
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("loading shaders\nGame sta")
+	f.Sync()
+	w.none(t, 40*time.Millisecond)
+	f.WriteString("rted: Zelda\n")
+	f.Close()
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyLog || !r.det.Probes[0].Matched {
+		t.Fatalf("report %+v", r)
+	}
+	w.finish(t)
+}
+
+func TestReadyLogProbeTruncatedAndMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "game.log")
+	p := plan(provider.ReadyConfig{Probes: []provider.ReadyProbe{{Type: "log", Path: path, Pattern: "^READY$"}}})
+	w := startWatch(readyRunner(nil), p, nil, 5*time.Second)
+	close(w.started)
+	w.none(t, 40*time.Millisecond) // missing file: an error, no match
+	os.WriteFile(path, []byte(string(make([]byte, 0))+"old old old old old old\n"), 0o644)
+	time.Sleep(30 * time.Millisecond)
+	os.WriteFile(path, []byte("READY\n"), 0o644) // rewritten, shorter
+	if r := w.report(t, 2*time.Second); r.reason != ReadyLog {
+		t.Fatalf("reason %q", r.reason)
+	}
+	w.finish(t)
+}
+
+func TestReadyMatchAll(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "game.log")
+	os.WriteFile(path, nil, 0o644)
+	d := &fakeDisplay{st: display.Fullscreen}
+	p := plan(provider.ReadyConfig{Match: "all", DebounceMS: 20, Probes: []provider.ReadyProbe{
+		{Type: "fullscreen"}, {Type: "log", Path: path, Pattern: "menu loaded"}}})
+	w := startWatch(readyRunner(d), p, []int{200}, 5*time.Second)
+	close(w.started)
+	// Full screen alone is not enough.
+	w.none(t, 100*time.Millisecond)
+	os.WriteFile(path, []byte("menu loaded\n"), 0o644)
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyLog || r.det.Match != "all" || !r.det.Probes[0].Matched || !r.det.Probes[1].Matched {
+		t.Fatalf("report %+v", r)
+	}
+	w.finish(t)
+}
+
+func TestReadyMatchAllLevelProbeMustStillHold(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "game.log")
+	os.WriteFile(path, nil, 0o644)
+	d := &fakeDisplay{st: display.Fullscreen}
+	p := plan(provider.ReadyConfig{Match: "all", DebounceMS: 20, Probes: []provider.ReadyProbe{
+		{Type: "log", Path: path, Pattern: "menu loaded"}, {Type: "fullscreen"}}})
+	w := startWatch(readyRunner(d), p, []int{200}, 5*time.Second)
+	close(w.started)
+	time.Sleep(60 * time.Millisecond)
+	d.set(display.Shown) // the game left full screen
+	time.Sleep(20 * time.Millisecond)
+	os.WriteFile(path, []byte("menu loaded\n"), 0o644)
+	w.none(t, 80*time.Millisecond)
+	d.set(display.Fullscreen)
+	if r := w.report(t, 2*time.Second); r.reason != ReadyFullscreen {
+		t.Fatalf("reason %q", r.reason)
+	}
+	w.finish(t)
+}
+
+func TestReadyMatchAnyFirstWins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "game.log")
+	os.WriteFile(path, nil, 0o644)
+	d := &fakeDisplay{}
+	p := plan(provider.ReadyConfig{DebounceMS: 20, Probes: []provider.ReadyProbe{
+		{Type: "fullscreen"}, {Type: "log", Path: path, Pattern: "ready"}}})
+	w := startWatch(readyRunner(d), p, []int{200}, 5*time.Second)
+	close(w.started)
+	time.Sleep(30 * time.Millisecond) // the watcher notes where the log ends
+	os.WriteFile(path, []byte("ready\n"), 0o644)
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyLog || r.det.Probes[0].Matched || !r.det.Probes[1].Matched {
+		t.Fatalf("report %+v", r)
+	}
+	w.finish(t)
+}
+
+func TestReadyTimeoutTellsWhatWasTried(t *testing.T) {
+	d := &fakeDisplay{st: display.Shown, screen: screen(64, 36, false)}
+	ref := imgmatch.Template(screen(64, 36, true))
+	p := plan(provider.ReadyConfig{Probes: []provider.ReadyProbe{
+		{Type: "fullscreen"}, {Type: "image", Image: "menu.png", Template: &ref}, {Type: "log", Path: "/nonexistent/x.log", Pattern: "x"}}})
+	start := time.Now()
+	w := startWatch(readyRunner(d), p, []int{200}, 150*time.Millisecond)
+	close(w.started)
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyTimeout || time.Since(start) < 150*time.Millisecond || r.det.ElapsedMS < 150 {
+		t.Fatalf("report %+v", r)
+	}
+	pr := r.det.Probes
+	if len(pr) != 3 || pr[0].State != "shown" || pr[1].BestScore == nil || *pr[1].BestScore >= 0.9 || pr[2].Error == "" {
+		t.Fatalf("probes %+v", pr)
+	}
+	for _, p := range pr {
+		if p.Matched {
+			t.Errorf("%s matched", p.Type)
+		}
+	}
+	w.finish(t)
+}
+
+func TestReadyTimeoutBeforeTheGameStarts(t *testing.T) {
+	w := startWatch(readyRunner(&fakeDisplay{}), plan(provider.ReadyConfig{}), nil, 50*time.Millisecond)
+	if r := w.report(t, 2*time.Second); r.reason != ReadyTimeout {
+		t.Fatalf("reason %q", r.reason)
+	}
+	w.finish(t)
+}
+
+func TestReadyDisplayErrorsAreRecorded(t *testing.T) {
+	d := &fakeDisplay{err: errors.New("BadWindow"), st: display.Fullscreen}
+	w := startWatch(readyRunner(d), plan(provider.ReadyConfig{}), []int{200}, 80*time.Millisecond)
+	close(w.started)
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyTimeout || r.det.Probes[0].Error != "BadWindow" {
+		t.Fatalf("report %+v", r)
+	}
+	w.finish(t)
+}
+
+func TestReadyNoDisplayStillRunsOtherProbes(t *testing.T) {
 	t.Setenv("DISPLAY", "")
-	if insp, err := newPlatformInspector(); err == nil {
-		insp.Close()
-		t.Skip("this platform inspects windows without DISPLAY")
+	if d, err := display.Open(); err == nil {
+		d.Close()
+		t.Skip("this machine has a display")
 	}
-	w := startWatch(readyRunner(nil), gamePlan, []int{os.Getpid()}, 80*time.Millisecond)
+	path := filepath.Join(t.TempDir(), "game.log")
+	os.WriteFile(path, nil, 0o644)
+	p := plan(provider.ReadyConfig{Probes: []provider.ReadyProbe{{Type: "fullscreen"}, {Type: "log", Path: path, Pattern: "go"}}})
+	r := readyRunner(nil) // the platform display, which is not there
+	w := startWatch(r, p, []int{os.Getpid()}, 2*time.Second)
 	close(w.started)
-	if got := w.report(t, 2*time.Second); got != ReadyTimeout {
-		t.Fatalf("reason %q", got)
+	time.Sleep(30 * time.Millisecond)
+	os.WriteFile(path, []byte("go\n"), 0o644)
+	got := w.report(t, 2*time.Second)
+	if got.reason != ReadyLog || got.det.Error == "" || got.det.Probes[0].Error == "" {
+		t.Fatalf("report %+v", got)
 	}
 	w.finish(t)
 }
 
-func TestWatchReadySessionEnds(t *testing.T) {
-	f := &fakeWindows{}
-	w := startWatch(readyRunner(f), gamePlan, []int{200}, 5*time.Second)
+func TestReadySessionEnds(t *testing.T) {
+	d := &fakeDisplay{}
+	w := startWatch(readyRunner(d), plan(provider.ReadyConfig{}), []int{200}, 5*time.Second)
 	close(w.started)
 	time.Sleep(30 * time.Millisecond)
 	close(w.done) // game exited or stopped before showing anything
 	w.finish(t)
-	_, n := f.lastQuery()
+	_, n := d.lastQuery()
 	time.Sleep(30 * time.Millisecond)
-	if _, m := f.lastQuery(); m != n {
+	if _, m := d.lastQuery(); m != n {
 		t.Error("still inspecting after the session ended")
 	}
 }
 
-func TestWatchReadyImmediate(t *testing.T) {
-	f := &fakeWindows{}
-	plan := provider.LaunchPlan{Name: "Desktop", Watch: provider.Watch{Kind: provider.WatchHold},
-		Ready: provider.ReadyCheck{Immediate: true}}
-	w := startWatch(readyRunner(f), plan, nil, 5*time.Second)
-	time.Sleep(20 * time.Millisecond)
-	select {
-	case r := <-w.reports:
-		t.Fatalf("report before the session runs: %q", r)
-	default:
-	}
+func TestReadyImmediate(t *testing.T) {
+	d := &fakeDisplay{}
+	p := provider.LaunchPlan{Name: "Desktop", Watch: provider.Watch{Kind: provider.WatchHold},
+		Ready: provider.ReadyConfig{Immediate: true}}
+	w := startWatch(readyRunner(d), p, nil, 5*time.Second)
+	w.none(t, 20*time.Millisecond)
 	close(w.started)
-	if r := w.report(t, time.Second); r != ReadyImmediate {
-		t.Fatalf("reason %q", r)
+	if r := w.report(t, time.Second); r.reason != ReadyImmediate || r.det.Match != "immediate" {
+		t.Fatalf("report %+v", r)
 	}
 	w.finish(t)
-	if _, n := f.lastQuery(); n != 0 {
+	if _, n := d.lastQuery(); n != 0 {
 		t.Errorf("inspected %d times for an immediate shortcut", n)
 	}
 }
 
-func TestWatchReadyWindowTitle(t *testing.T) {
+func TestReadyTitleAnyOwner(t *testing.T) {
 	// Big Picture: no game process, the window is matched by its title.
-	f := &fakeWindows{st: WindowFullscreen}
-	plan := provider.LaunchPlan{Name: "Steam Big Picture", Watch: provider.Watch{Kind: provider.WatchHold},
-		Ready: provider.ReadyCheck{WindowTitle: "Steam Big Picture Mode"}}
-	w := startWatch(readyRunner(f), plan, nil, 5*time.Second)
+	d := &fakeDisplay{st: display.Fullscreen}
+	p := provider.LaunchPlan{Name: "Steam Big Picture", Watch: provider.Watch{Kind: provider.WatchHold},
+		Ready: provider.ReadyConfig{DebounceMS: 20, Probes: []provider.ReadyProbe{
+			{Type: "fullscreen", Owner: "any", Title: "(?i)^Steam Big Picture Mode$"}}}}
+	w := startWatch(readyRunner(d), p, nil, 5*time.Second)
 	close(w.started)
-	if r := w.report(t, 2*time.Second); r != ReadyFullscreen {
-		t.Fatalf("reason %q", r)
+	if r := w.report(t, 2*time.Second); r.reason != ReadyFullscreen {
+		t.Fatalf("reason %q", r.reason)
 	}
 	w.finish(t)
-	if q, _ := f.lastQuery(); q.Title != "Steam Big Picture Mode" || len(q.PIDs) != 0 {
+	if q, _ := d.lastQuery(); q.Title == nil || !q.AnyOwner || len(q.PIDs) != 0 {
 		t.Errorf("query %+v", q)
-	}
-}
-
-func TestWindowHelpers(t *testing.T) {
-	screen := rect{0, 0, 1920, 1080}
-	for _, c := range []struct {
-		r    rect
-		want bool
-	}{
-		{rect{0, 0, 1920, 1080}, true},
-		{rect{-8, -31, 1936, 1119}, true}, // decorations off screen
-		{rect{0, 0, 1920, 1050}, false},   // maximized under a panel
-		{rect{100, 100, 1280, 720}, false},
-	} {
-		if got := c.r.covers(screen); got != c.want {
-			t.Errorf("%+v covers: %v", c.r, got)
-		}
-	}
-	if (rect{0, 0, 1, 1}).bigEnough() || !(rect{0, 0, 640, 360}).bigEnough() {
-		t.Error("bigEnough")
-	}
-	if !titleMatches("Steam Big Picture Mode", "steam big picture") || titleMatches("Steam", "Steam Big Picture Mode") || titleMatches("x", "") {
-		t.Error("titleMatches")
 	}
 }

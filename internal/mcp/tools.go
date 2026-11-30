@@ -40,6 +40,10 @@ type Backend struct {
 	Prompts     *prompt.Manager // optional: questions asked by providers
 	// PublicGame rewrites local artwork paths into API URLs.
 	PublicGame func(provider.Game) provider.Game
+	// GetReady and SetReady read and change the ready detection of a game
+	// (optional).
+	GetReady func(ctx context.Context, providerID, id string) (any, error)
+	SetReady func(ctx context.Context, providerID, id string, c *provider.ReadyConfig) (any, error)
 }
 
 type tool struct {
@@ -99,6 +103,12 @@ func (s *Server) toolList() []tool {
 			schema: obj(map[string]any{"provider": str("provider id"), "id": str("game id")}, "provider", "id"), mutates: true, run: s.launchGame},
 		{name: "stop_game", description: "Stop a running game.",
 			schema: obj(map[string]any{"provider": str("provider id"), "id": str("game id")}, "provider", "id"), mutates: true, run: s.stopGame},
+		{name: "get_ready", description: "How Sunlight decides that a launched game is on screen (event game.ready): the provider's default, the user's override and the effective probes with the deadline.",
+			schema: obj(map[string]any{"provider": str("provider id"), "id": str("game id")}, "provider", "id"), run: s.getReady},
+		{name: "set_ready", description: "Set the ready detection of one game (any provider, Steam included), replacing the provider's; ready null goes back to the default. Format: see \"ready\" in provider_format. Image probes need a reference image saved from the web UI (Ready page of the game).",
+			schema: obj(map[string]any{"provider": str("provider id"), "id": str("game id"),
+				"ready": map[string]any{"type": []string{"object", "null"}, "description": "ready configuration: {match, timeout_seconds, debounce_ms, probes: [{type: fullscreen|window|image|log|command, ...}]}, or null"}},
+				"provider", "id", "ready"), mutates: true, run: s.setReady},
 		{name: "list_sessions", description: "Running and recent game sessions, and the queued launch.",
 			schema: obj(map[string]any{}), run: s.listSessions},
 		{name: "install_game", description: "Install a game (providers with the install capability, e.g. Steam).",
@@ -284,6 +294,32 @@ func (s *Server) stopGame(ctx context.Context, args json.RawMessage) (any, error
 		return nil, err
 	}
 	return map[string]any{"stopped": n}, nil
+}
+
+func (s *Server) getReady(ctx context.Context, args json.RawMessage) (any, error) {
+	var a gameRef
+	if err := decode(args, &a); err != nil {
+		return nil, err
+	}
+	if s.GetReady == nil {
+		return nil, errNotAvailable
+	}
+	return s.GetReady(ctx, a.Provider, a.ID)
+}
+
+func (s *Server) setReady(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		Provider string                `json:"provider"`
+		ID       string                `json:"id"`
+		Ready    *provider.ReadyConfig `json:"ready"`
+	}
+	if err := decode(args, &a); err != nil {
+		return nil, err
+	}
+	if s.SetReady == nil {
+		return nil, errNotAvailable
+	}
+	return s.SetReady(ctx, a.Provider, a.ID, a.Ready)
 }
 
 func (s *Server) listSessions(ctx context.Context, _ json.RawMessage) (any, error) {

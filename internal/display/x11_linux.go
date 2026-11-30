@@ -1,0 +1,299 @@
+package display
+
+import (
+	"errors"
+	"fmt"
+	"image"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/xproto"
+
+	"github.com/NicolasGuilloux/sunlight/internal/imgmatch"
+)
+
+func init() {
+	// xgb logs connection problems to stderr; callers report them.
+	xgb.Logger = log.New(io.Discard, "", 0)
+}
+
+// x11Root is where X servers create their sockets; tests replace it.
+var x11Root = "/tmp/.X11-unix"
+
+// displayName is DISPLAY, or else the X server found in /tmp/.X11-unix
+// (the lowest number): the runner inherits DISPLAY from Sunshine, the
+// server (a systemd user unit) usually has none.
+func displayName() string {
+	if d := os.Getenv("DISPLAY"); d != "" {
+		return d
+	}
+	entries, err := os.ReadDir(x11Root)
+	if err != nil {
+		return ""
+	}
+	var nums []int
+	for _, e := range entries {
+		if n, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "X")); err == nil && strings.HasPrefix(e.Name(), "X") {
+			if fi, err := os.Stat(filepath.Join(x11Root, e.Name())); err == nil && fi.Mode()&os.ModeSocket != 0 {
+				nums = append(nums, n)
+			}
+		}
+	}
+	if len(nums) == 0 {
+		return ""
+	}
+	sort.Ints(nums)
+	return ":" + strconv.Itoa(nums[0])
+}
+
+// x11Display speaks the X11 protocol directly (no xprop, xdotool or
+// libX11). steam-headless runs Xorg, or KWin with a rootless Xwayland where
+// Proton and SDL2 games still draw through X11.
+//
+// A window belongs to the game when its _NET_WM_PID is one of the game's
+// processes (SDL, GTK, Qt, Wine and Proton set it). It is full screen when
+// its _NET_WM_STATE holds _NET_WM_STATE_FULLSCREEN, or when it covers the
+// root window (borderless full screen). Hidden (minimized) and unmapped
+// windows are skipped.
+type x11Display struct {
+	c    *xgb.Conn
+	name string
+	root xproto.Window
+	lsb  bool // image byte order of the server
+	bpp  map[byte]byte
+	atom struct {
+		clientList, stacking, pid, state, fullscreen, hidden, name, utf8 xproto.Atom
+	}
+}
+
+func open() (Display, error) {
+	name := displayName()
+	if name == "" {
+		return nil, fmt.Errorf("%w: DISPLAY is not set and no X server socket was found", ErrNoDisplay)
+	}
+	c, err := xgb.NewConnDisplay(name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: X display %s: %v", ErrNoDisplay, name, err)
+	}
+	setup := xproto.Setup(c)
+	x := &x11Display{c: c, name: name, root: setup.DefaultScreen(c).Root,
+		lsb: setup.ImageByteOrder == xproto.ImageOrderLSBFirst, bpp: map[byte]byte{}}
+	for _, f := range setup.PixmapFormats {
+		x.bpp[f.Depth] = f.BitsPerPixel
+	}
+	for _, a := range []struct {
+		p    *xproto.Atom
+		name string
+	}{
+		{&x.atom.clientList, "_NET_CLIENT_LIST"},
+		{&x.atom.stacking, "_NET_CLIENT_LIST_STACKING"},
+		{&x.atom.pid, "_NET_WM_PID"},
+		{&x.atom.state, "_NET_WM_STATE"},
+		{&x.atom.fullscreen, "_NET_WM_STATE_FULLSCREEN"},
+		{&x.atom.hidden, "_NET_WM_STATE_HIDDEN"},
+		{&x.atom.name, "_NET_WM_NAME"},
+		{&x.atom.utf8, "UTF8_STRING"},
+	} {
+		r, err := xproto.InternAtom(c, false, uint16(len(a.name)), a.name).Reply()
+		if err != nil {
+			c.Close()
+			return nil, fmt.Errorf("X atom %s: %w", a.name, err)
+		}
+		*a.p = r.Atom
+	}
+	return x, nil
+}
+
+func (x *x11Display) Close() error { x.c.Close(); return nil }
+
+func (x *x11Display) screen() (rect, error) {
+	rg, err := xproto.GetGeometry(x.c, xproto.Drawable(x.root)).Reply()
+	if err != nil {
+		return rect{}, fmt.Errorf("root window of %s: %w", x.name, err)
+	}
+	// The display size changes with each stream (Sunshine / steam-headless
+	// follow the client's resolution): read it every time.
+	return rect{0, 0, int(rg.Width), int(rg.Height)}, nil
+}
+
+// Windows returns the best state among the game's windows.
+func (x *x11Display) Windows(q Query) (State, error) {
+	screen, err := x.screen()
+	if err != nil {
+		return None, err
+	}
+	m := newMatcher(q)
+	if m.empty() {
+		return None, nil
+	}
+	best := None
+	for _, w := range x.windows(false) {
+		if !m.match(x.pid(w), func() string { return x.title(w) }) {
+			continue
+		}
+		st, _ := x.state(w, screen)
+		if st == Fullscreen {
+			return st, nil
+		}
+		if st > best {
+			best = st
+		}
+	}
+	return best, nil
+}
+
+// windows lists the top-level client windows: the window manager's
+// _NET_CLIENT_LIST (_NET_CLIENT_LIST_STACKING, bottom to top, when
+// stacking matters), or without one the children of the root and their
+// children (frames of a window manager without EWMH), bottom to top.
+func (x *x11Display) windows(stacking bool) []xproto.Window {
+	lists := []xproto.Atom{x.atom.clientList}
+	if stacking {
+		lists = []xproto.Atom{x.atom.stacking, x.atom.clientList}
+	}
+	for _, a := range lists {
+		r, err := xproto.GetProperty(x.c, false, x.root, a, xproto.AtomWindow, 0, 4096).Reply()
+		if err == nil && r.Format == 32 && r.ValueLen > 0 {
+			out := make([]xproto.Window, 0, r.ValueLen)
+			for i := 0; i+4 <= len(r.Value) && len(out) < int(r.ValueLen); i += 4 {
+				out = append(out, xproto.Window(xgb.Get32(r.Value[i:])))
+			}
+			return out
+		}
+	}
+	tree, err := xproto.QueryTree(x.c, x.root).Reply()
+	if err != nil {
+		return nil
+	}
+	var out []xproto.Window
+	for _, w := range tree.Children {
+		out = append(out, w)
+		if sub, err := xproto.QueryTree(x.c, w).Reply(); err == nil {
+			out = append(out, sub.Children...)
+		}
+	}
+	return out
+}
+
+func (x *x11Display) pid(w xproto.Window) int {
+	if r, err := xproto.GetProperty(x.c, false, w, x.atom.pid, xproto.AtomCardinal, 0, 1).Reply(); err == nil && r.Format == 32 && len(r.Value) >= 4 {
+		return int(xgb.Get32(r.Value))
+	}
+	return 0
+}
+
+func (x *x11Display) title(w xproto.Window) string {
+	if r, err := xproto.GetProperty(x.c, false, w, x.atom.name, x.atom.utf8, 0, 256).Reply(); err == nil && len(r.Value) > 0 {
+		return string(r.Value)
+	}
+	if r, err := xproto.GetProperty(x.c, false, w, xproto.AtomWmName, xproto.GetPropertyTypeAny, 0, 256).Reply(); err == nil {
+		return string(r.Value)
+	}
+	return ""
+}
+
+// state returns the state of w and its rectangle on the root window.
+func (x *x11Display) state(w xproto.Window, screen rect) (State, rect) {
+	attrs, err := xproto.GetWindowAttributes(x.c, w).Reply()
+	if err != nil || attrs.MapState != xproto.MapStateViewable {
+		return None, rect{}
+	}
+	fullscreen := false
+	if r, err := xproto.GetProperty(x.c, false, w, x.atom.state, xproto.AtomAtom, 0, 64).Reply(); err == nil && r.Format == 32 {
+		for i := 0; i+4 <= len(r.Value); i += 4 {
+			switch xproto.Atom(xgb.Get32(r.Value[i:])) {
+			case x.atom.hidden:
+				return None, rect{}
+			case x.atom.fullscreen:
+				fullscreen = true
+			}
+		}
+	}
+	g, err := xproto.GetGeometry(x.c, xproto.Drawable(w)).Reply()
+	if err != nil {
+		return None, rect{}
+	}
+	pos, err := xproto.TranslateCoordinates(x.c, w, x.root, 0, 0).Reply()
+	if err != nil {
+		return None, rect{}
+	}
+	// Geometry excludes the X border; count it, as it is drawn on screen.
+	bw := int(g.BorderWidth)
+	r := rect{int(pos.DstX) - bw, int(pos.DstY) - bw, int(g.Width) + 2*bw, int(g.Height) + 2*bw}
+	switch {
+	case fullscreen || r.covers(screen):
+		return Fullscreen, r
+	case r.bigEnough():
+		return Shown, r
+	}
+	return None, r
+}
+
+// Capture reads a region of the root window. A rootless Xwayland (KWin)
+// keeps no contents in its root window (GetImage answers BadMatch), so the
+// region is then read from the topmost window that covers the screen, or
+// failing that the largest visible one: a full screen game.
+func (x *x11Display) Capture(r imgmatch.Region) (image.Image, error) {
+	screen, err := x.screen()
+	if err != nil {
+		return nil, err
+	}
+	img, rootErr := x.getImage(x.root, r.Rect(screen.w, screen.h))
+	if rootErr == nil {
+		return img, nil
+	}
+	w, wr, ok := x.topWindow(screen)
+	if !ok {
+		return nil, fmt.Errorf("capture %s: root window: %v; no visible window to read instead", x.name, rootErr)
+	}
+	img, err = x.getImage(w, r.Rect(wr.w, wr.h))
+	if err != nil {
+		return nil, fmt.Errorf("capture %s: root window: %v; window %d: %w", x.name, rootErr, w, err)
+	}
+	return img, nil
+}
+
+// topWindow picks the window to capture when the root cannot be read.
+func (x *x11Display) topWindow(screen rect) (xproto.Window, rect, bool) {
+	var largest xproto.Window
+	var largestRect rect
+	ws := x.windows(true)
+	for i := len(ws) - 1; i >= 0; i-- { // top first
+		st, r := x.state(ws[i], screen)
+		if st == None {
+			continue
+		}
+		if st == Fullscreen {
+			return ws[i], r, true
+		}
+		if r.area() > largestRect.area() {
+			largest, largestRect = ws[i], r
+		}
+	}
+	return largest, largestRect, largest != 0
+}
+
+func (x *x11Display) getImage(w xproto.Window, r image.Rectangle) (image.Image, error) {
+	if r.Empty() {
+		return nil, errors.New("empty region")
+	}
+	reply, err := xproto.GetImage(x.c, xproto.ImageFormatZPixmap, xproto.Drawable(w),
+		int16(r.Min.X), int16(r.Min.Y), uint16(r.Dx()), uint16(r.Dy()), 0xffffffff).Reply()
+	if err != nil {
+		return nil, err
+	}
+	if bpp := x.bpp[reply.Depth]; bpp != 32 || !x.lsb || (reply.Depth != 24 && reply.Depth != 32) {
+		return nil, fmt.Errorf("unsupported pixel format: depth %d, %d bits per pixel", reply.Depth, x.bpp[reply.Depth])
+	}
+	stride := 4 * r.Dx()
+	if len(reply.Data) < stride*r.Dy() {
+		return nil, fmt.Errorf("short image: %d bytes for %dx%d", len(reply.Data), r.Dx(), r.Dy())
+	}
+	return bgrx(reply.Data, r.Dx(), r.Dy(), stride), nil
+}

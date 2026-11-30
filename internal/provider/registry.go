@@ -97,6 +97,17 @@ type OverrideView interface {
 	Override(provider, id string) Override
 }
 
+// ReadyView gives the ready configuration the user chose for a game.
+type ReadyView interface {
+	Ready(provider, id string) *ReadyConfig
+}
+
+// ReadyDefaults is implemented by providers whose games come with their own
+// ready configuration (provider definitions, shortcuts).
+type ReadyDefaults interface {
+	ReadyDefault(ctx context.Context, id string) (ReadyConfig, error)
+}
+
 // ActivityView gives the play history Sunlight recorded for a game.
 type ActivityView interface {
 	Activity(provider, id string) (Activity, bool)
@@ -121,14 +132,20 @@ type Registry struct {
 	cancels   map[string]context.CancelFunc
 	prompter  prompt.Prompter // given to providers that ask questions (SetPrompter)
 
-	Artwork         ArtworkSource    // optional
-	Metadata        MetadataEnricher // optional
-	ArtworkPrefer   ArtworkPreference
-	Sessions        SessionView  // optional
-	History         ActivityView // optional
-	Marks           MarkView     // optional
-	Overrides       OverrideView // optional
-	DefaultLanguage string       // for Details, default "en"
+	Artwork       ArtworkSource    // optional
+	Metadata      MetadataEnricher // optional
+	ArtworkPrefer ArtworkPreference
+	Sessions      SessionView  // optional
+	History       ActivityView // optional
+	Marks         MarkView     // optional
+	Overrides     OverrideView // optional
+	// Readies gives the per-game ready configurations (optional); one wins
+	// over the provider's.
+	Readies ReadyView
+	// PrepareReady, when set, completes the ready configuration of a plan
+	// before it is sent (reference images of image probes).
+	PrepareReady    func(*LaunchPlan)
+	DefaultLanguage string // for Details, default "en"
 	DetailsTimeout  time.Duration
 	Log             *slog.Logger
 }
@@ -768,7 +785,43 @@ func (r *Registry) Plan(ctx context.Context, providerID, id string, env Sunshine
 	if plan.Watch.Kind == "" {
 		plan.Watch.Kind = WatchProcess
 	}
+	if r.Readies != nil {
+		if c := r.Readies.Ready(providerID, id); c != nil {
+			plan.Ready = *c
+		}
+	}
+	// The plan gets its own probes: preparing them (templates) must not
+	// touch a provider definition or a stored override.
+	plan.Ready.Probes = append([]ReadyProbe(nil), plan.Ready.Probes...)
+	if r.PrepareReady != nil {
+		r.PrepareReady(&plan)
+	}
 	return plan, nil
+}
+
+// ReadyConfig returns the ready configuration of a game: the provider's
+// default, and the user's override (nil when none).
+func (r *Registry) ReadyConfig(ctx context.Context, providerID, id string) (ReadyConfig, *ReadyConfig, error) {
+	p, ok := r.Get(providerID)
+	if !ok {
+		return ReadyConfig{}, nil, fmt.Errorf("%w: %q", ErrUnknownProvider, providerID)
+	}
+	if _, err := p.Game(ctx, id); err != nil {
+		return ReadyConfig{}, nil, err
+	}
+	var def ReadyConfig
+	if rd, ok := p.(ReadyDefaults); ok {
+		c, err := rd.ReadyDefault(ctx, id)
+		if err != nil {
+			return ReadyConfig{}, nil, err
+		}
+		def = c
+	}
+	var ov *ReadyConfig
+	if r.Readies != nil {
+		ov = r.Readies.Ready(providerID, id)
+	}
+	return def, ov, nil
 }
 
 // Downloads lists the active operations of every installer.
