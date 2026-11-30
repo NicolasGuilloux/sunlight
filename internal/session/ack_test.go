@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -263,5 +264,119 @@ func TestAckWatchWaiting(t *testing.T) {
 	a.poll(t0.Add(time.Minute))
 	if a.waiting != "" {
 		t.Errorf("still waiting after the next step: %q", a.waiting)
+	}
+}
+
+// eulaPlan: a Steam launch whose first command makes Steam wait on the
+// EULA (as Spacewar on Mewenn, 2026-11-30) and whose later commands only
+// count themselves in dir/count.
+func eulaPlan(t *testing.T) (plan provider.LaunchPlan, cfg string, runs func() string) {
+	t.Helper()
+	console, conn := steamLogs(t, "")
+	dir := t.TempDir()
+	cfg, count := filepath.Join(dir, "localconfig.vdf"), filepath.Join(dir, "count")
+	os.WriteFile(cfg, []byte("\"480\"\n{\n\t\"480_eula_0\"\t\t\"0\"\n}\n\"1030300\"\n{\n\t\"LastPlayed\"\t\t\"1\"\n}\n"), 0o644)
+	plan = ackPlan(console, conn, "sh", "-c", `n=$(cat '`+count+`' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '`+count+`'
+[ $n = 1 ] && printf '%s\n' \
+'[2026-11-30 21:00:14] ExecuteSteamURL: "steam://rungameid/1030300"' \
+'[2026-11-30 21:00:15] GameAction [AppID 1030300, ActionID 2] : LaunchApp changed task to ShowEula with ""' \
+'[2026-11-30 21:00:15] GameAction [AppID 1030300, ActionID 2] : LaunchApp waiting for user response to ShowEula ""' >> '`+console+`'
+true`)
+	plan.Watch.EulaConfig = cfg
+	plan.Watch.StartTimeout = 5
+	return plan, cfg, func() string { b, _ := os.ReadFile(count); return strings.TrimSpace(string(b)) }
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// Steam does not resume a launch that waited on the EULA once the user
+// accepts it (Mewenn, 2026-11-30: nothing logged after the acceptance, the
+// key written to localconfig.vdf): the runner sends the launch again as
+// soon as the key shows up, and clears the attention.
+func TestSteamResendsAfterTheEula(t *testing.T) {
+	orig := AttentionDelay
+	AttentionDelay = 50 * time.Millisecond
+	t.Cleanup(func() { AttentionDelay = orig })
+	plan, cfg, runs := eulaPlan(t)
+	f := &fakeFinder{}
+	r := fastRunner(f)
+	var mu sync.Mutex
+	var att []string
+	r.attention = func(code, detail string) { mu.Lock(); att = append(att, detail); mu.Unlock() }
+	attention := func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), att...) }
+	started, stop := make(chan int, 1), make(chan struct{})
+	done := make(chan error, 1)
+	go func() { _, err := r.Run(plan, func(pid int) { started <- pid }, stop); done <- err }()
+
+	waitFor(t, "the attention", func() bool { return len(attention()) == 1 })
+	if got := attention(); got[0] != "ShowEula" {
+		t.Fatalf("attention %q", got)
+	}
+	// Steam rewrites the file for other reasons: no key of the app, no resend.
+	os.WriteFile(cfg, []byte("\"480\"\n{\n\t\"480_eula_0\"\t\t\"0\"\n}\n\"1030300\"\n{\n\t\"LastPlayed\"\t\t\"2\"\n\t\"Playtime\"\t\t\"3\"\n}\n"), 0o644)
+	time.Sleep(200 * time.Millisecond)
+	if n := runs(); n != "1" {
+		t.Fatalf("sent %s times before the acceptance", n)
+	}
+	os.WriteFile(cfg, []byte("\"480\"\n{\n\t\"480_eula_0\"\t\t\"0\"\n}\n\"1030300\"\n{\n\t\"LastPlayed\"\t\t\"2\"\n\t\"1030300_eula_0\"\t\t\"0\"\n}\n"), 0o644)
+	waitFor(t, "the second launch", func() bool { return runs() == "2" })
+	waitFor(t, "the attention cleared", func() bool { return len(attention()) == 2 })
+	if got := attention(); got[1] != "" {
+		t.Fatalf("attention %q", got)
+	}
+	f.set(true)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("game not started")
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := runs(); n != "2" {
+		t.Errorf("sent %s times, want 2", n)
+	}
+}
+
+// When Steam logs the end of the wait but then nothing about the app and
+// no game shows up, the launch is sent again after ResendQuiet, once.
+func TestSteamResendsAfterASilentAnswer(t *testing.T) {
+	origDelay, origQuiet := AttentionDelay, ResendQuiet
+	AttentionDelay, ResendQuiet = 50*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { AttentionDelay, ResendQuiet = origDelay, origQuiet })
+	plan, _, runs := eulaPlan(t)
+	plan.Watch.StartTimeout = 2
+	r := fastRunner(&fakeFinder{})
+	var mu sync.Mutex
+	var att []string
+	r.attention = func(code, detail string) { mu.Lock(); att = append(att, detail); mu.Unlock() }
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { _, err := r.Run(plan, nil, nil); done <- err }()
+	waitFor(t, "the attention", func() bool { mu.Lock(); defer mu.Unlock(); return len(att) == 1 })
+	f, _ := os.OpenFile(plan.Watch.AckLog, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(`[2026-11-30 21:00:40] GameAction [AppID 1030300, ActionID 2] : LaunchApp continues with user response "ShowEula"` + "\n")
+	f.Close()
+	waitFor(t, "the second launch", func() bool { return runs() == "2" })
+	err := <-done
+	if !errors.Is(err, ErrStartTimeout) {
+		t.Fatalf("want a start timeout, got %v", err)
+	}
+	if code, _ := endCode(err); code != CodeStartTimeout {
+		t.Errorf("code %q, want the plain start timeout", code)
+	}
+	if took := time.Since(start); took < 2200*time.Millisecond {
+		t.Errorf("gave up after %s: the second launch gets a new start timeout", took)
+	}
+	if n := runs(); n != "2" {
+		t.Errorf("sent %s times, want 2", n)
 	}
 }

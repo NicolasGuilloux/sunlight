@@ -78,7 +78,8 @@ const (
 // `steam -shutdown`, process still alive) then fails the launch in
 // AckTimeout (ackSettle for a client that just started) instead of the
 // silent StartTimeout wait; a launch waiting for an answer on the PC (the
-// game's EULA) is reported as the session's attention.
+// game's EULA) is reported as the session's attention, and sent again
+// once the user accepted the EULA (Watch.EulaConfig).
 func (s *Provider) ackWatch(w *provider.Watch) {
 	if s.cfg.AckTimeout <= 0 {
 		return
@@ -95,4 +96,7 @@ func (s *Provider) ackWatch(w *provider.Watch) {
 	w.AckLog = filepath.Join(logs, "console_log.txt")
 	w.ConnectionLog = filepath.Join(logs, "connection_log.txt")
 	w.AckTimeout = max(provider.Seconds(ack.Seconds()), 1)
+	if u, err := CurrentUser(s.cfg.Root, s.cfg.SteamID64); err == nil {
+		w.EulaConfig = filepath.Join(s.cfg.Root, "userdata", u.AccountID(), "config", "localconfig.vdf")
+	}
 }

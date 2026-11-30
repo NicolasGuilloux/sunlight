@@ -147,6 +147,42 @@ type ackWatch struct {
 	acked        bool
 	waiting      string
 	waitingSince time.Time
+	appSeen      time.Time // last GameAction line of the app
+
+	eula eulaWatch
+}
+
+// eulaWatch follows the Steam user's localconfig.vdf for a new accepted
+// EULA of the app (Watch.EulaConfig): the client flushes the file when the
+// user accepts it.
+type eulaWatch struct {
+	path  string
+	key   []byte // `"<appid>_eula_`
+	count int    // keys seen so far
+	mod   time.Time
+	size  int64
+}
+
+// accepted reports whether the file got a new EULA key of the app since
+// the last call (or since newAckWatch). It reads the file only when its
+// size or time changed.
+func (e *eulaWatch) accepted() bool {
+	if e.path == "" {
+		return false
+	}
+	fi, err := os.Stat(e.path)
+	if err != nil || (fi.ModTime().Equal(e.mod) && fi.Size() == e.size) {
+		return false
+	}
+	e.mod, e.size = fi.ModTime(), fi.Size()
+	b, err := os.ReadFile(e.path)
+	if err != nil {
+		return false
+	}
+	n := bytes.Count(b, e.key)
+	more := n > e.count
+	e.count = n
+	return more
 }
 
 // newAckWatch starts following w.AckLog from its current end. nil when the
@@ -166,6 +202,10 @@ func newAckWatch(w provider.Watch) *ackWatch {
 		// Game process added : AppID 1030300 "..."
 		a.app = []byte("[AppID " + id + ",")
 		a.marks = append(a.marks, a.app, []byte("AppID "+id+" "))
+		if w.EulaConfig != "" {
+			a.eula = eulaWatch{path: w.EulaConfig, key: []byte(`"` + id + `_eula_`)}
+			a.eula.accepted() // the keys already there
+		}
 	}
 	return a
 }
@@ -194,6 +234,7 @@ func (a *ackWatch) line(line []byte, now time.Time) {
 	if a.app == nil || !bytes.Contains(line, a.app) {
 		return
 	}
+	a.appSeen = now
 	// GameAction [AppID 480, ActionID 1] : LaunchApp waiting for user response to ShowEula ""
 	if _, rest, ok := bytes.Cut(line, waitMark); ok {
 		task := "?"

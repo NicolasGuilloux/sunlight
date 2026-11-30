@@ -282,15 +282,17 @@ func TestReadyProbeDelay(t *testing.T) {
 	w := startWatch(readyRunner(&fakeDisplay{}), p, []int{200}, 5*time.Second)
 	close(w.started)
 	w.none(t, 100*time.Millisecond) // the probe took the file's end
+	start := time.Now()
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString("Scene loaded\n")
 	f.Close()
-	start := time.Now()
 	r := w.report(t, 2*time.Second)
 	if r.reason != ReadyLog || !r.det.Probes[0].Matched {
 		t.Fatalf("report %+v", r)
 	}
-	if took := time.Since(start); took < 300*time.Millisecond {
+	// The match time is the tick's, which may come up to one poll before
+	// the read that sees the line.
+	if took := time.Since(start); took < 250*time.Millisecond {
 		t.Errorf("ready %s after the line, want delay_ms", took)
 	}
 	w.finish(t)

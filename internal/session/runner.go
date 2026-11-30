@@ -231,14 +231,9 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 	} else {
 		ack := newAckWatch(w) // from the log's end before the command
 		if len(plan.Command) > 0 {
-			cmd, err := r.command(plan)
-			if err != nil {
+			if err := r.startCommand(plan); err != nil {
 				return Result{}, err
 			}
-			if err := cmd.Start(); err != nil {
-				return Result{}, fmt.Errorf("start %s: %w", plan.Command[0], err)
-			}
-			go cmd.Wait() // reap; the command itself is not the game
 		}
 		timeout := w.StartTimeout.Duration()
 		if timeout <= 0 {
@@ -250,6 +245,8 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 			ackDeadline = time.After(w.AckTimeout.Duration())
 		}
 		attention := "" // Steam task waiting for an answer, as reported
+		var answered time.Time // a log line ended the reported wait
+		resent := false
 		tick := time.NewTicker(r.Poll)
 	wait:
 		for {
@@ -290,8 +287,33 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 						ackDeadline = nil
 					}
 					if task := ack.waitingFor(AttentionDelay, now); task != attention {
+						if task == "" {
+							answered = now
+						}
 						attention = task
 						r.reportAttention(plan, task)
+					}
+					// Steam does not resume a launch that waited on the
+					// EULA once the user accepts it: send it again, once.
+					why := ""
+					if accepted := ack.eula.accepted(); accepted && ack.waiting != "" {
+						why = "eula accepted"
+					} else if !answered.IsZero() && ack.waiting == "" &&
+						now.Sub(answered) >= ResendQuiet && now.Sub(ack.appSeen) >= ResendQuiet {
+						why = "steam silent after the answer"
+					}
+					if why != "" && !resent && len(plan.Command) > 0 {
+						resent, answered = true, time.Time{}
+						r.Log.Info("the user answered on the PC: sending the launch again", "name", plan.Name, "why", why)
+						if err := r.startCommand(plan); err != nil {
+							r.Log.Warn("send the launch again", "name", plan.Name, "err", err)
+						}
+						deadline = time.After(timeout)
+						ack.waiting = "" // the old launch stays pending in Steam
+						if attention != "" {
+							attention = ""
+							r.reportAttention(plan, "")
+						}
 					}
 				}
 				if alive, pids, err = r.finder.find(w); err != nil {
@@ -338,6 +360,25 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 			}
 		}
 	}
+}
+
+// ResendQuiet: once a log line ended a reported wait on the PC, how long
+// Steam may stay silent about the app, with no game, before the runner
+// sends the launch again.
+var ResendQuiet = 15 * time.Second
+
+// startCommand starts plan.Command, which hands the game to Steam (not the
+// game itself), and reaps it in the background.
+func (r *Runner) startCommand(plan provider.LaunchPlan) error {
+	cmd, err := r.command(plan)
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %s: %w", plan.Command[0], err)
+	}
+	go cmd.Wait()
+	return nil
 }
 
 // AttentionDelay is how long Steam must wait for an answer on the PC

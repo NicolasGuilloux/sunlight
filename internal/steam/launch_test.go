@@ -81,6 +81,11 @@ func TestLaunchPlanAck(t *testing.T) {
 			w.ConnectionLog != filepath.Join(s.cfg.Root, "logs", "connection_log.txt") || w.AckTimeout != tc.timeout) {
 			t.Errorf("%s: ack %+v", tc.name, w)
 		}
+		// The runner follows the login user's localconfig.vdf for an
+		// accepted EULA.
+		if tc.want && w.EulaConfig != filepath.Join(s.cfg.Root, "userdata", "22202", "config", "localconfig.vdf") {
+			t.Errorf("%s: eula config %q", tc.name, w.EulaConfig)
+		}
 	}
 }
 

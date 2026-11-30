@@ -71,6 +71,12 @@ type Watch struct {
 	AckLog        string  `json:"ack_log,omitempty"`
 	ConnectionLog string  `json:"connection_log,omitempty"`
 	AckTimeout    Seconds `json:"ack_timeout,omitempty"`
+	// EulaConfig is the Steam user's localconfig.vdf, where the client
+	// records an accepted EULA ("<appid>_eula_<n>") as soon as the user
+	// accepts it. Steam does not resume a launch that waited on the EULA
+	// (Mewenn, 2026-11-30): when the key shows up while the launch waits,
+	// the runner sends Command again.
+	EulaConfig string `json:"eula_config,omitempty"`
 	// PID is the started process (WatchProcess), the leader of the game's
 	// process group. Set by the session manager once the game runs, so an
 	// orphaned game can still be stopped.
