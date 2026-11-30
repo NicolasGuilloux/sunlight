@@ -34,6 +34,10 @@ type Runner struct {
 	// base check period of the ready probes (default 250 ms).
 	ReadyTimeout, ReadyPoll time.Duration
 
+	// attention, when set, is told when the launch waits for an answer on
+	// the PC (code, detail) and when it no longer does ("", "").
+	attention func(code, detail string)
+
 	finder  finder          // platform default when nil (tests replace it)
 	display display.Display // opened by the ready watcher when nil (tests replace it)
 }
@@ -245,6 +249,7 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 		if ack != nil && len(plan.Command) > 0 {
 			ackDeadline = time.After(w.AckTimeout.Duration())
 		}
+		attention := "" // Steam task waiting for an answer, as reported
 		tick := time.NewTicker(r.Poll)
 	wait:
 		for {
@@ -255,6 +260,12 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 				return Result{Reason: "stopped"}, nil
 			case <-deadline:
 				tick.Stop()
+				if ack != nil {
+					ack.poll(time.Now())
+					if ack.waiting != "" {
+						return Result{}, &WaitingError{Task: ack.waiting, Timeout: timeout}
+					}
+				}
 				return Result{}, fmt.Errorf("%w (%s, waited %s)", ErrStartTimeout, plan.Name, timeout)
 			case <-ackDeadline:
 				if ack.seen() {
@@ -271,10 +282,17 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 				}
 				r.Log.Warn("steam did not take the launch command", "name", plan.Name, "code", e.Code, "log", w.AckLog)
 				return Result{}, e
-			case <-tick.C:
-				if ackDeadline != nil && ack.seen() {
-					r.Log.Debug("steam took the launch command", "name", plan.Name)
-					ackDeadline = nil
+			case now := <-tick.C:
+				if ack != nil {
+					ack.poll(now)
+					if ackDeadline != nil && ack.acked {
+						r.Log.Debug("steam took the launch command", "name", plan.Name)
+						ackDeadline = nil
+					}
+					if task := ack.waitingFor(AttentionDelay, now); task != attention {
+						attention = task
+						r.reportAttention(plan, task)
+					}
 				}
 				if alive, pids, err = r.finder.find(w); err != nil {
 					r.Log.Debug("find game processes", "err", err)
@@ -284,6 +302,9 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 			}
 		}
 		tick.Stop()
+		if attention != "" {
+			r.reportAttention(plan, "")
+		}
 	}
 	pid := 0
 	if len(pids) > 0 {
@@ -317,6 +338,27 @@ func (r *Runner) runWatched(plan provider.LaunchPlan, started func(int), stop <-
 			}
 		}
 	}
+}
+
+// AttentionDelay is how long Steam must wait for an answer on the PC
+// before the session reports it: Steam also "waits" on steps it answers
+// itself in the same second (ShowInterstitials, CreatingProcess).
+var AttentionDelay = 3 * time.Second
+
+// reportAttention tells the server that the launch waits for an answer on
+// the PC (task: Steam's step), or no longer does (task "").
+func (r *Runner) reportAttention(plan provider.LaunchPlan, task string) {
+	if task != "" {
+		r.Log.Warn("steam waits for an answer on the PC", "name", plan.Name, "task", task)
+	}
+	if r.attention == nil {
+		return
+	}
+	if task == "" {
+		r.attention("", "")
+		return
+	}
+	r.attention(CodeSteamWaitingUser, task)
 }
 
 // runHold: nothing to follow. Command (optional) is started and left alone;

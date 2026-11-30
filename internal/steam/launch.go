@@ -67,28 +67,32 @@ func (s *Provider) LaunchPlan(ctx context.Context, id string, env provider.Sunsh
 const (
 	defaultAckTimeout = 25 * time.Second
 	// ackSettle: a client younger than this may still be logging in or
-	// updating, and take long to read the command: no check then.
+	// updating, and take long to read the command: it gets ackSettle to
+	// take it instead of AckTimeout.
 	ackSettle = 90 * time.Second
 )
 
-// ackWatch asks the runner to check that the client takes the command
-// (Watch.AckLog), when the client runs and settled. A client that stopped
-// handling commands (seen on Mewenn: logged off after an interrupted
+// ackWatch asks the runner to follow the client's console log
+// (Watch.AckLog) when the client runs. A client that stopped handling
+// commands (seen on Mewenn: logged off after an interrupted
 // `steam -shutdown`, process still alive) then fails the launch in
-// AckTimeout instead of the silent StartTimeout wait.
+// AckTimeout (ackSettle for a client that just started) instead of the
+// silent StartTimeout wait; a launch waiting for an answer on the PC (the
+// game's EULA) is reported as the session's attention.
 func (s *Provider) ackWatch(w *provider.Watch) {
 	if s.cfg.AckTimeout <= 0 {
 		return
 	}
 	since := clientSince(s.cfg.Root)
-	if since.IsZero() || time.Since(since) < ackSettle {
+	if since.IsZero() {
 		return
+	}
+	ack := s.cfg.AckTimeout
+	if time.Since(since) < ackSettle {
+		ack = max(ack, ackSettle)
 	}
 	logs := filepath.Join(s.cfg.Root, "logs")
 	w.AckLog = filepath.Join(logs, "console_log.txt")
 	w.ConnectionLog = filepath.Join(logs, "connection_log.txt")
-	w.AckTimeout = provider.Seconds(s.cfg.AckTimeout.Seconds())
-	if w.AckTimeout <= 0 {
-		w.AckTimeout = 1
-	}
+	w.AckTimeout = max(provider.Seconds(ack.Seconds()), 1)
 }

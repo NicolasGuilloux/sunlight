@@ -30,6 +30,8 @@ const (
 	// StateOrphaned: the runner disappeared without reporting the end (killed,
 	// or the server restarted the connection). The game may still run.
 	StateOrphaned = "orphaned"
+	// StateEnded: the session is over (game.stopped; end_reason says how).
+	StateEnded = "ended"
 )
 
 // Session is a game started through `sunlight launch`.
@@ -48,8 +50,16 @@ type Session struct {
 	// ErrorCode says why a failed game failed, when known: one of the
 	// Code* error constants (steam_not_responding, steam_logged_off,
 	// start_timeout). Error is then rendered in the client's language.
-	ErrorCode string               `json:"error_code,omitempty"`
-	Stream    provider.SunshineEnv `json:"stream"` // what Sunshine passed, without the raw vars
+	ErrorCode string `json:"error_code,omitempty"`
+	// AttentionCode is set while the launch waits for an answer on the PC
+	// (steam_waiting_user: Steam shows a dialog, such as the game's EULA,
+	// on the display), with Steam's step in AttentionDetail (ShowEula) and
+	// a text in the client's language in Attention. Event game.attention
+	// on each change. The detail stays after the end, for the error text.
+	AttentionCode   string               `json:"attention_code,omitempty"`
+	AttentionDetail string               `json:"attention_detail,omitempty"`
+	Attention       string               `json:"attention,omitempty"`
+	Stream          provider.SunshineEnv `json:"stream"` // what Sunshine passed, without the raw vars
 	// Ready: detection is over (event game.ready). ReadyReason is one of
 	// the Ready* constants: a detection (the game is on screen, clients drop
 	// their loading screen), or "timeout" (detection gave up: clients offer
@@ -87,6 +97,9 @@ type session struct {
 	// readyTimer marks the session ready (timeout) when the runner never
 	// reports it (an older runner, or detection stuck).
 	readyTimer *time.Timer
+	// readyExpired: the ready deadline passed before the game started; the
+	// timeout waits for the start (ReadyAfterStart).
+	readyExpired bool
 }
 
 // Manager tracks sessions and serves the control socket.
@@ -275,7 +288,7 @@ func (m *Manager) StopGame(ctx context.Context, providerID, id string) (int, err
 			errs = append(errs, fmt.Errorf("%s: no runner attached and no game process found here; run `sunlight stop` where the game runs", s.Name))
 		default:
 			stopped++
-			m.end(s, "stopped", 0, "", "")
+			m.end(s, "stopped", 0, "", "", "")
 		}
 	}
 	if stopped == 0 && len(errs) > 0 {
@@ -328,7 +341,7 @@ func (m *Manager) stopViaRunner(ctx context.Context, s *session) bool {
 	return true
 }
 
-func (m *Manager) end(s *session, reason string, code int, errMsg, errCode string) {
+func (m *Manager) end(s *session, reason string, code int, errMsg, errCode, errDetail string) {
 	m.mu.Lock()
 	if _, ok := m.sessions[s.ID]; !ok {
 		m.mu.Unlock()
@@ -340,6 +353,10 @@ func (m *Manager) end(s *session, reason string, code int, errMsg, errCode strin
 	}
 	now := time.Now().UTC()
 	s.EndedAt, s.EndReason, s.ExitCode, s.Error, s.ErrorCode = &now, reason, code, errMsg, errCode
+	s.State, s.AttentionCode, s.Attention = StateEnded, "", ""
+	if errDetail != "" {
+		s.AttentionDetail = errDetail
+	}
 	snap := s.Session
 	close(s.ended)
 	m.mu.Unlock()
@@ -359,6 +376,17 @@ func (m *Manager) markReady(s *session, reason string, d *Detection) {
 	m.mu.Lock()
 	if _, ok := m.sessions[s.ID]; !ok || s.Ready {
 		m.mu.Unlock()
+		return
+	}
+	if reason == ReadyTimeout && s.State == StateStarting {
+		// The game is not running yet: ready now would show a session that
+		// never started as ready. Wait for the start (MsgStarted).
+		s.readyExpired = true
+		if s.readyTimer != nil {
+			s.readyTimer.Stop()
+		}
+		m.mu.Unlock()
+		m.Log.Info("ready deadline passed before the game started", "provider", s.Provider, "id", s.GameID, "name", s.Name)
 		return
 	}
 	now := time.Now().UTC()
@@ -460,14 +488,14 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 	m.sessions[s.ID] = s
 	m.mu.Unlock()
 	for _, old := range superseded {
-		m.end(old, "superseded", 0, "", "")
+		m.end(old, "superseded", 0, "", "", "")
 	}
 	readyTimeout := m.ReadyTimeout
 	if plan.Ready.TimeoutSeconds > 0 {
 		readyTimeout = time.Duration(plan.Ready.TimeoutSeconds) * time.Second
 	}
 	if err := c.send(Message{Type: MsgPlan, Plan: &plan, Session: s.ID, ReadyTimeoutMS: readyTimeout.Milliseconds()}); err != nil {
-		m.end(s, "failed", 0, "runner went away before the plan", "")
+		m.end(s, "failed", 0, "runner went away before the plan", "", "")
 		return
 	}
 	m.mu.Lock()
@@ -503,13 +531,38 @@ func (m *Manager) handleLaunch(ctx context.Context, c *conn, msg Message) {
 			if s.State == StateStarting {
 				s.State = StateRunning
 			}
+			s.AttentionCode, s.Attention = "", ""
+			if s.readyExpired && !s.Ready {
+				// The runner gives the probes ReadyAfterStart; this is the
+				// fallback when it does not report.
+				s.readyExpired = false
+				grace := ReadyAfterStart + m.readyGrace
+				s.readyTimer = time.AfterFunc(grace, func() {
+					m.markReady(s, ReadyTimeout, &Detection{Match: s.plan.Ready.Effective().Match, ElapsedMS: grace.Milliseconds(),
+						Error: "sunlight launch did not report (an older binary?)"})
+				})
+			}
 			snap := s.Session
 			m.mu.Unlock()
 			m.Events.Publish(events.GameStarted, snap)
 		case MsgReady:
 			m.markReady(s, in.Reason, in.Detection)
+		case MsgAttention:
+			m.mu.Lock()
+			if _, ok := m.sessions[s.ID]; !ok || (s.AttentionCode == in.Code && (in.Code == "" || s.AttentionDetail == in.Detail)) {
+				m.mu.Unlock()
+				continue
+			}
+			s.AttentionCode = in.Code
+			if in.Code != "" {
+				s.AttentionDetail = in.Detail
+			}
+			snap := s.Session
+			m.mu.Unlock()
+			m.Log.Info("launch attention", "provider", s.Provider, "id", s.GameID, "name", s.Name, "code", in.Code, "detail", in.Detail)
+			m.Events.Publish(events.GameAttention, snap)
 		case MsgEnded:
-			m.end(s, in.Reason, in.ExitCode, in.Error, in.Code)
+			m.end(s, in.Reason, in.ExitCode, in.Error, in.Code, in.Detail)
 			c.send(Message{Type: MsgOK})
 			return
 		}
@@ -541,7 +594,7 @@ func (m *Manager) handleStop(ctx context.Context, c *conn, msg Message) {
 		if err != nil || reply.Type != MsgStopped {
 			return
 		}
-		m.end(s, "stopped", 0, reply.Error, "")
+		m.end(s, "stopped", 0, reply.Error, "", "")
 		stopped++
 	}
 	c.send(Message{Type: MsgOK, Stopped: stopped})

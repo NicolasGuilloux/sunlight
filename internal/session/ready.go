@@ -105,9 +105,14 @@ type readyWatch struct {
 	report  func(reason string, d Detection)
 }
 
+// ReadyAfterStart is how long detection still runs for a game that
+// started after the ready deadline.
+var ReadyAfterStart = 30 * time.Second
+
 // watchReady reports once when a probe says the game is on screen, or
-// ReadyTimeout at the deadline (counted from the start of the session). It
-// never reports a detection before the game runs, and never after done is
+// ReadyTimeout at the deadline (counted from the start of the session; for
+// a game that starts after it, ReadyAfterStart from its start). It never
+// reports anything before the game runs, and never after done is
 // closed. Probe errors are recorded in the detection, never fatal:
 // readiness must not fail or delay a launch.
 func (r *Runner) watchReady(w readyWatch) {
@@ -116,11 +121,10 @@ func (r *Runner) watchReady(w readyWatch) {
 	defer deadline.Stop()
 	cfg := w.plan.Ready.Effective()
 	if cfg.Immediate {
+		// Ready as soon as the game runs; one that never runs ends failed.
 		select {
 		case <-w.started:
 			w.report(ReadyImmediate, Detection{Match: ReadyImmediate, ElapsedMS: time.Since(start).Milliseconds()})
-		case <-deadline.C:
-			w.report(ReadyTimeout, Detection{Match: ReadyImmediate, ElapsedMS: time.Since(start).Milliseconds()})
 		case <-w.done:
 		}
 		return
@@ -178,18 +182,30 @@ func (r *Runner) watchReady(w readyWatch) {
 	done := make([]bool, len(probes))       // satisfied (debounced or latched)
 	next := make([]time.Time, len(probes))
 	started := w.started
-	running := false
+	running, expired := false, false
 	var pidsAt time.Time
 	for {
 		select {
 		case <-w.done:
 			return
 		case <-deadline.C:
+			if !running {
+				// The game has not started (Steam still launching it, or
+				// waiting for an answer on the PC): a timeout now would show
+				// a session that is not running as ready. Wait for the
+				// start, then give the probes ReadyAfterStart.
+				r.Log.Info("game ready: deadline passed before the game started", "name", w.plan.Name, "timeout", w.timeout)
+				expired = true
+				continue
+			}
 			r.Log.Info("game ready: nothing detected in time", "name", w.plan.Name, "timeout", w.timeout)
 			w.report(ReadyTimeout, snapshot())
 			return
 		case <-started:
 			running, started = true, nil
+			if expired {
+				deadline.Reset(ReadyAfterStart)
+			}
 		case now := <-tick.C:
 			if !running {
 				continue

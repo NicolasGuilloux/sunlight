@@ -47,22 +47,24 @@ func TestLaunchPlan(t *testing.T) {
 	}
 }
 
-// The launch check (Watch.AckLog) is asked only from a client that runs and
-// settled: one starting up may take long to read the command.
+// The launch check (Watch.AckLog) is asked from a running client, with
+// more time for one that just started.
 func TestLaunchPlanAck(t *testing.T) {
 	s, _, _ := newTestProvider(t, false)
 	orig := clientSince
 	t.Cleanup(func() { clientSince = orig })
 	for _, tc := range []struct {
-		name  string
-		since time.Time
-		ack   time.Duration
-		want  bool
+		name    string
+		since   time.Time
+		ack     time.Duration
+		want    bool
+		timeout provider.Seconds
 	}{
-		{"no client", time.Time{}, defaultAckTimeout, false},
-		{"client starting", time.Now().Add(-10 * time.Second), defaultAckTimeout, false},
-		{"client settled", time.Now().Add(-time.Hour), defaultAckTimeout, true},
-		{"disabled", time.Now().Add(-time.Hour), -1, false},
+		{"no client", time.Time{}, defaultAckTimeout, false, 0},
+		// Spacewar on Mewenn: launched 60 s after the install's restart.
+		{"client starting", time.Now().Add(-60 * time.Second), defaultAckTimeout, true, 90},
+		{"client settled", time.Now().Add(-time.Hour), defaultAckTimeout, true, 25},
+		{"disabled", time.Now().Add(-time.Hour), -1, false, 0},
 	} {
 		clientSince = func(string) time.Time { return tc.since }
 		s.cfg.AckTimeout = tc.ack
@@ -76,7 +78,7 @@ func TestLaunchPlanAck(t *testing.T) {
 			continue
 		}
 		if tc.want && (w.AckLog != filepath.Join(s.cfg.Root, "logs", "console_log.txt") ||
-			w.ConnectionLog != filepath.Join(s.cfg.Root, "logs", "connection_log.txt") || w.AckTimeout != 25) {
+			w.ConnectionLog != filepath.Join(s.cfg.Root, "logs", "connection_log.txt") || w.AckTimeout != tc.timeout) {
 			t.Errorf("%s: ack %+v", tc.name, w)
 		}
 	}

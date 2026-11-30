@@ -96,6 +96,11 @@ func (c Client) Launch(ctx context.Context, providerID, id string, vars map[stri
 		}
 	}()
 
+	r.attention = func(code, detail string) {
+		if err := cn.send(Message{Type: MsgAttention, Code: code, Detail: detail, Session: reply.Session}); err != nil {
+			log.Debug("report attention", "err", err)
+		}
+	}
 	res, runErr := r.RunReady(plan, func(pid int) {
 		if err := cn.send(Message{Type: MsgStarted, PID: pid, Session: reply.Session}); err != nil {
 			log.Warn("report start", "err", err)
@@ -107,7 +112,8 @@ func (c Client) Launch(ctx context.Context, providerID, id string, vars map[stri
 	}, time.Duration(reply.ReadyTimeoutMS)*time.Millisecond, stop)
 	end := Message{Type: MsgEnded, Session: reply.Session, Reason: res.Reason, ExitCode: res.ExitCode}
 	if runErr != nil {
-		end.Reason, end.Error, end.Code = "failed", runErr.Error(), endCode(runErr)
+		end.Reason, end.Error = "failed", runErr.Error()
+		end.Code, end.Detail = endCode(runErr)
 	}
 	if err := cn.send(end); err != nil {
 		log.Debug("report end", "err", err)

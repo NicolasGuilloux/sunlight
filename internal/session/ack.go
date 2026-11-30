@@ -24,7 +24,25 @@ const (
 	CodeSteamLoggedOff = "steam_logged_off"
 	// CodeStartTimeout: the game processes never appeared (ErrStartTimeout).
 	CodeStartTimeout = "start_timeout"
+	// CodeSteamWaitingUser: Steam waits for an answer on the PC before it
+	// starts the game (an EULA, for example), its task in the detail. Used
+	// for Session.AttentionCode while it waits, and for ErrorCode when the
+	// start times out on it.
+	CodeSteamWaitingUser = "steam_waiting_user"
 )
+
+// WaitingError is ErrStartTimeout while Steam waited for an answer on the
+// PC (Task: Steam's name for the step, such as ShowEula).
+type WaitingError struct {
+	Task    string
+	Timeout time.Duration
+}
+
+func (e *WaitingError) Error() string {
+	return fmt.Sprintf("%v: steam waited %s for an answer on the PC (%s)", ErrStartTimeout, e.Timeout, e.Task)
+}
+
+func (e *WaitingError) Unwrap() error { return ErrStartTimeout }
 
 // ErrNotAcknowledged means the Steam client did not take the launch
 // command (AckError gives the reason).
@@ -46,21 +64,26 @@ func (e *AckError) Error() string {
 
 func (e *AckError) Unwrap() error { return ErrNotAcknowledged }
 
-// endCode is the error code reported for a runner error, "" when none fits.
-func endCode(err error) string {
+// endCode is the error code reported for a runner error, and its detail;
+// "" when none fits.
+func endCode(err error) (code, detail string) {
 	var ae *AckError
+	var we *WaitingError
 	switch {
 	case errors.As(err, &ae):
-		return ae.Code
+		return ae.Code, ""
+	case errors.As(err, &we):
+		return CodeSteamWaitingUser, we.Task
 	case errors.Is(err, ErrStartTimeout):
-		return CodeStartTimeout
+		return CodeStartTimeout, ""
 	}
-	return ""
+	return "", ""
 }
 
 // ErrorText is the message of an error code in every language, zero for
-// an unknown code (the raw error is kept then).
-func ErrorText(code string) i18n.Text {
+// an unknown code (the raw error is kept then). detail is the Steam task
+// of CodeSteamWaitingUser.
+func ErrorText(code, detail string) i18n.Text {
 	switch code {
 	case CodeSteamNoResponse:
 		return i18n.New(i18n.LaunchSteamNoResponse)
@@ -68,25 +91,62 @@ func ErrorText(code string) i18n.Text {
 		return i18n.New(i18n.LaunchSteamLoggedOff)
 	case CodeStartTimeout:
 		return i18n.New(i18n.LaunchStartTimeout)
+	case CodeSteamWaitingUser:
+		return i18n.New(i18n.LaunchSteamWaitingUser, waitingText(detail))
 	}
 	return i18n.Text{}
 }
 
-// Localized returns s with Error in lang when its ErrorCode has a message.
+// AttentionText is the message of an attention code, zero when unknown.
+func AttentionText(code, detail string) i18n.Text {
+	if code == CodeSteamWaitingUser {
+		return i18n.New(i18n.LaunchSteamAttention, waitingText(detail))
+	}
+	return i18n.Text{}
+}
+
+// waitingText names what Steam waits for, from its task name.
+func waitingText(task string) i18n.Text {
+	if task == "ShowEula" {
+		return i18n.New(i18n.LaunchWaitEula)
+	}
+	return i18n.New(i18n.LaunchWaitOther, task)
+}
+
+// Localized returns s with Error and Attention in lang when their codes
+// have a message.
 func (s Session) Localized(lang string) Session {
-	if t := ErrorText(s.ErrorCode); !t.IsZero() {
+	if t := ErrorText(s.ErrorCode, s.AttentionDetail); !t.IsZero() {
 		s.Error = t.String(lang)
+	}
+	if t := AttentionText(s.AttentionCode, s.AttentionDetail); !t.IsZero() {
+		s.Attention = t.String(lang)
 	}
 	return s
 }
 
-// ackWatch follows the Steam console log for a sign that the client took
-// the launch command.
+// LocalizedList returns the sessions with their texts in lang.
+func LocalizedList(list []Session, lang string) []Session {
+	out := make([]Session, len(list))
+	for i, s := range list {
+		out[i] = s.Localized(lang)
+	}
+	return out
+}
+
+// ackWatch follows the Steam console log: for a sign that the client took
+// the launch command (acked), and for the launch waiting for an answer on
+// the PC (waiting: Steam's task, such as ShowEula).
 type ackWatch struct {
 	path    string
 	off     int64
 	partial []byte // last line, not complete yet
 	marks   [][]byte
+	app     []byte // "[AppID <id>,": the GameAction lines of the app
+
+	acked        bool
+	waiting      string
+	waitingSince time.Time
 }
 
 // newAckWatch starts following w.AckLog from its current end. nil when the
@@ -104,45 +164,88 @@ func newAckWatch(w provider.Watch) *ackWatch {
 		id := strconv.FormatUint(uint64(w.SteamAppID), 10)
 		// GameAction [AppID 1030300, ActionID 1] : LaunchApp...
 		// Game process added : AppID 1030300 "..."
-		a.marks = append(a.marks, []byte("[AppID "+id+","), []byte("AppID "+id+" "))
+		a.app = []byte("[AppID " + id + ",")
+		a.marks = append(a.marks, a.app, []byte("AppID "+id+" "))
 	}
 	return a
 }
 
 // seen reads what the log got since the last call and reports whether a
-// complete line shows the client handling a launch.
+// complete line showed the client handling a launch, now or before.
 func (a *ackWatch) seen() bool {
+	a.poll(time.Now())
+	return a.acked
+}
+
+var (
+	waitMark     = []byte("LaunchApp waiting for user response to ")
+	continueMark = []byte("LaunchApp continues")
+	taskMark     = []byte("LaunchApp changed task to")
+)
+
+// line takes one complete log line.
+func (a *ackWatch) line(line []byte, now time.Time) {
+	for _, m := range a.marks {
+		if bytes.Contains(line, m) {
+			a.acked = true
+			break
+		}
+	}
+	if a.app == nil || !bytes.Contains(line, a.app) {
+		return
+	}
+	// GameAction [AppID 480, ActionID 1] : LaunchApp waiting for user response to ShowEula ""
+	if _, rest, ok := bytes.Cut(line, waitMark); ok {
+		task := "?"
+		if f := bytes.Fields(rest); len(f) > 0 {
+			task = string(f[0])
+		}
+		if task != a.waiting {
+			a.waiting, a.waitingSince = task, now
+		}
+		return
+	}
+	if bytes.Contains(line, continueMark) || bytes.Contains(line, taskMark) {
+		a.waiting = ""
+	}
+}
+
+// waitingFor is the task Steam has waited on for at least d, else "".
+func (a *ackWatch) waitingFor(d time.Duration, now time.Time) string {
+	if a.waiting != "" && now.Sub(a.waitingSince) >= d {
+		return a.waiting
+	}
+	return ""
+}
+
+// poll reads what the log got since the last call.
+func (a *ackWatch) poll(now time.Time) {
 	f, err := os.Open(a.path)
 	if err != nil {
-		return false
+		return
 	}
 	defer f.Close()
 	if fi, err := f.Stat(); err == nil && fi.Size() < a.off {
 		a.off, a.partial = 0, nil // new log: the client restarted
 	}
 	if _, err := f.Seek(a.off, io.SeekStart); err != nil {
-		return false
+		return
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 4<<20))
 	if err != nil || len(b) == 0 {
-		return false
+		return
 	}
 	a.off += int64(len(b))
 	data := append(a.partial, b...)
 	end := bytes.LastIndexByte(data, '\n')
 	if end < 0 {
 		a.partial = data
-		return false
+		return
 	}
 	a.partial = append([]byte(nil), data[end+1:]...)
 	for _, line := range bytes.Split(data[:end], []byte{'\n'}) {
-		for _, m := range a.marks {
-			if bytes.Contains(line, m) {
-				return true
-			}
-		}
+		a.line(line, now)
 	}
-	return false
 }
 
 // steamLoggedOff reports whether the Steam connection log ends logged off:

@@ -5,6 +5,7 @@ package session
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,8 +94,8 @@ func TestSteamTakesTheCommand(t *testing.T) {
 	if took := time.Since(start); took < 1500*time.Millisecond {
 		t.Errorf("gave up after %s, before the start timeout", took)
 	}
-	if endCode(err) != CodeStartTimeout {
-		t.Errorf("code %q", endCode(err))
+	if code, _ := endCode(err); code != CodeStartTimeout {
+		t.Errorf("code %q", code)
 	}
 }
 
@@ -147,5 +148,120 @@ func TestAckWatchLines(t *testing.T) {
 	}
 	if newAckWatch(provider.Watch{AckLog: console}) != nil || newAckWatch(provider.Watch{AckLog: console + ".x", AckTimeout: 1}) != nil {
 		t.Error("check without timeout or log")
+	}
+}
+
+// Spacewar on Mewenn (2026-11-30): Steam took the command, then waited for
+// its EULA on the PC. The session reports it as attention (game.attention),
+// never looks ready, and fails at the start timeout with
+// steam_waiting_user; game.stopped carries the final state "ended".
+func TestSteamWaitsForTheEula(t *testing.T) {
+	origDelay := AttentionDelay
+	AttentionDelay = 100 * time.Millisecond
+	t.Cleanup(func() { AttentionDelay = origDelay })
+	e := newEnvWith(t, func(m *Manager) { m.ReadyTimeout = 500 * time.Millisecond; m.readyGrace = 100 * time.Millisecond })
+	console, conn := steamLogs(t, "")
+	plan := ackPlan(console, conn, "sh", "-c", `printf '%s\n' \
+'[2026-11-30 19:55:42] ExecuteSteamURL: "steam://rungameid/1030300"' \
+'[2026-11-30 19:55:42] GameAction [AppID 1030300, ActionID 1] : LaunchApp changed task to ShowInterstitials with ""' \
+'[2026-11-30 19:55:42] GameAction [AppID 1030300, ActionID 1] : LaunchApp waiting for user response to ShowInterstitials ""' \
+'[2026-11-30 19:55:42] GameAction [AppID 1030300, ActionID 1] : LaunchApp continues with user response "ShowInterstitials"' \
+'[2026-11-30 19:55:42] GameAction [AppID 1030300, ActionID 1] : LaunchApp changed task to ShowEula with ""' \
+'[2026-11-30 19:55:42] GameAction [AppID 1030300, ActionID 1] : LaunchApp waiting for user response to ShowEula ""' >> '`+console+`'`)
+	plan.Watch.StartTimeout = 2
+	e.plan.steam = &plan
+	done := e.launch(context.Background(), "steam", "ack", fastRunner(&fakeFinder{}))
+
+	s := e.waitEvent(t, events.GameAttention).Data.(Session)
+	if s.AttentionCode != CodeSteamWaitingUser || s.AttentionDetail != "ShowEula" || s.State != StateStarting {
+		t.Fatalf("attention %+v", s)
+	}
+	if got := s.Localized(i18n.French).Attention; got != "Steam attend l'acceptation du contrat de licence du jeu sur le PC : affichez le stream pour répondre." {
+		t.Errorf("french attention %q", got)
+	}
+	if got := LocalizedList(e.m.Sessions(), i18n.English)[0].Attention; !strings.HasPrefix(got, "Steam waits for the acceptance of the game's license agreement") {
+		t.Errorf("english attention in the list %q", got)
+	}
+
+	r := wait(t, done)
+	var we *WaitingError
+	if !errors.As(r.err, &we) || we.Task != "ShowEula" || !errors.Is(r.err, ErrStartTimeout) {
+		t.Fatalf("want a waiting error, got %+v", r)
+	}
+	s = e.waitEvent(t, events.GameStopped).Data.(Session)
+	if s.State != StateEnded || s.EndReason != "failed" || s.ErrorCode != CodeSteamWaitingUser || s.Ready || s.AttentionCode != "" {
+		t.Fatalf("ended session %+v", s)
+	}
+	if got := s.Localized(i18n.French).Error; got != "Steam n'a pas lancé le jeu : il attendait l'acceptation du contrat de licence du jeu sur le PC." {
+		t.Errorf("french error %q", got)
+	}
+}
+
+// A game that starts after the ready deadline gets ReadyAfterStart from
+// its start, also from the server's fallback timer (runner silent).
+func TestReadyDeadlineBeforeStartOnTheServer(t *testing.T) {
+	orig := ReadyAfterStart
+	ReadyAfterStart = 100 * time.Millisecond
+	t.Cleanup(func() { ReadyAfterStart = orig })
+	e := newEnvWith(t, func(m *Manager) { m.ReadyTimeout = 100 * time.Millisecond; m.readyGrace = 50 * time.Millisecond })
+	nc, err := net.Dial("unix", e.client.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	c := newConn(nc)
+	c.send(Message{Type: MsgLaunch, Provider: "steam", ID: "570"})
+	plan, _ := c.recv()
+	// The runner reports the timeout while the game is still starting.
+	c.send(Message{Type: MsgReady, Reason: ReadyTimeout, Session: plan.Session})
+	time.Sleep(300 * time.Millisecond) // past the server's own timer too
+	if ss := e.m.Sessions(); len(ss) != 1 || ss[0].Ready || ss[0].State != StateStarting {
+		t.Fatalf("sessions %+v", ss)
+	}
+	c.send(Message{Type: MsgStarted, PID: 1, Session: plan.Session})
+	start := time.Now()
+	ev := e.waitEvent(t, events.GameReady).Data.(ReadyEvent)
+	if ev.Reason != ReadyTimeout || ev.State != StateRunning {
+		t.Fatalf("ready %+v", ev)
+	}
+	if took := time.Since(start); took < 100*time.Millisecond {
+		t.Errorf("ready %s after the start, want ReadyAfterStart", took)
+	}
+	c.send(Message{Type: MsgEnded, Reason: "exited", Session: plan.Session})
+}
+
+func TestAckWatchWaiting(t *testing.T) {
+	console, _ := steamLogs(t, "")
+	a := newAckWatch(provider.Watch{AckLog: console, AckTimeout: 1, SteamAppID: 480})
+	add := func(s string) {
+		f, _ := os.OpenFile(console, os.O_APPEND|os.O_WRONLY, 0)
+		f.WriteString(s + "\n")
+		f.Close()
+	}
+	t0 := time.Now()
+	add(`[2026-11-30 19:55:42] GameAction [AppID 480, ActionID 1] : LaunchApp waiting for user response to CreatingProcess ""`)
+	a.poll(t0)
+	add(`[2026-11-30 19:55:42] GameAction [AppID 480, ActionID 1] : LaunchApp continues with user response "CreatingProcess"`)
+	a.poll(t0.Add(time.Millisecond))
+	if got := a.waitingFor(0, t0.Add(time.Hour)); got != "" {
+		t.Errorf("answered step still waiting: %q", got)
+	}
+	add(`[2026-11-30 19:55:42] GameAction [AppID 4800, ActionID 1] : LaunchApp waiting for user response to ShowEula ""`)
+	a.poll(t0)
+	if a.waiting != "" {
+		t.Errorf("other app's step taken: %q", a.waiting)
+	}
+	add(`[2026-11-30 19:55:42] GameAction [AppID 480, ActionID 1] : LaunchApp waiting for user response to ShowEula ""`)
+	a.poll(t0)
+	if got := a.waitingFor(3*time.Second, t0.Add(time.Second)); got != "" {
+		t.Errorf("reported before the delay: %q", got)
+	}
+	if got := a.waitingFor(3*time.Second, t0.Add(3*time.Second)); got != "ShowEula" {
+		t.Errorf("waiting %q", got)
+	}
+	add(`[2026-11-30 19:56:42] GameAction [AppID 480, ActionID 1] : LaunchApp changed task to CreatingProcess with ""`)
+	a.poll(t0.Add(time.Minute))
+	if a.waiting != "" {
+		t.Errorf("still waiting after the next step: %q", a.waiting)
 	}
 }

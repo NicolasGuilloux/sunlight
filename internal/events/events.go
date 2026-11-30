@@ -28,6 +28,7 @@ const (
 	GameStopping       = "game.stopping"         // data: session.Session
 	GameStopped        = "game.stopped"          // data: session.Session (with end reason)
 	GameReady          = "game.ready"            // data: session.ReadyEvent (the game is on screen: session + reason)
+	GameAttention      = "game.attention"        // data: session.Session (attention_code/attention set: the launch waits for an answer on the PC; cleared: it no longer does)
 	MarksUpdated       = "marks.updated"         // data: api.MarksChange (favorite or hidden changed)
 	ActivityUpdated    = "activity.updated"      // data: activity.Change (a finished session was added to the play history)
 	PromptCreated      = "prompt.created"        // data: prompt.Created {prompt} (a provider asks the user a question)

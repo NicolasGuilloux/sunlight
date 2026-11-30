@@ -37,9 +37,13 @@ const (
 	SteamPromptNoSpace = "steam.prompt.no_space" // Bytes
 
 	// Why a game launch failed (Session.Error, from its error_code).
-	LaunchSteamNoResponse = "launch.steam_not_responding"
-	LaunchSteamLoggedOff  = "launch.steam_logged_off"
-	LaunchStartTimeout    = "launch.start_timeout"
+	LaunchSteamNoResponse  = "launch.steam_not_responding"
+	LaunchSteamLoggedOff   = "launch.steam_logged_off"
+	LaunchStartTimeout     = "launch.start_timeout"
+	LaunchSteamWaitingUser = "launch.steam_waiting_user" // what Steam waits for (Text)
+	LaunchSteamAttention   = "launch.steam_attention"    // what Steam waits for (Text)
+	LaunchWaitEula         = "launch.wait.eula"
+	LaunchWaitOther        = "launch.wait.other" // Steam's step name
 
 	// Confirm prompt options.
 	PromptOK     = "prompt.ok"
@@ -168,6 +172,22 @@ var catalog = map[string]map[string]string{
 	LaunchStartTimeout: {
 		English: "The game did not start in time.",
 		French:  "Le jeu n'a pas démarré à temps.",
+	},
+	LaunchSteamWaitingUser: {
+		English: "Steam did not start the game: it waited for %s on the PC.",
+		French:  "Steam n'a pas lancé le jeu : il attendait %s sur le PC.",
+	},
+	LaunchSteamAttention: {
+		English: "Steam waits for %s on the PC: show the stream to answer.",
+		French:  "Steam attend %s sur le PC : affichez le stream pour répondre.",
+	},
+	LaunchWaitEula: {
+		English: "the acceptance of the game's license agreement",
+		French:  "l'acceptation du contrat de licence du jeu",
+	},
+	LaunchWaitOther: {
+		English: "an answer (%s)",
+		French:  "une réponse (%s)",
 	},
 
 	PromptOK: {

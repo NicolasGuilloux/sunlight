@@ -164,6 +164,7 @@ func TestGameReadyUnknownReason(t *testing.T) {
 	c := newConn(nc)
 	c.send(Message{Type: MsgLaunch, Provider: "emu", ID: "long"})
 	plan, _ := c.recv()
+	c.send(Message{Type: MsgStarted, PID: 1, Session: plan.Session})
 	c.send(Message{Type: MsgReady, Reason: "bogus", Session: plan.Session})
 	if ev := e.waitEvent(t, events.GameReady).Data.(ReadyEvent); ev.Reason != ReadyTimeout {
 		t.Fatalf("reason %q", ev.Reason)

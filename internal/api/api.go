@@ -1122,7 +1122,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	// What already runs: Sunshine resumes a running app instead of starting
 	// a new one, so the client must quit it before streaming the queued game.
 	running := []session.Session{}
-	for _, ss := range s.Sessions.Sessions() {
+	for _, ss := range session.LocalizedList(s.Sessions.Sessions(), s.textLanguage(r)) {
 		if ss.Provider != p || ss.GameID != id {
 			running = append(running, ss)
 		}
@@ -1182,7 +1182,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"sessions": []session.Session{}}
 	if s.Sessions != nil {
-		out["sessions"] = s.Sessions.Sessions()
+		out["sessions"] = session.LocalizedList(s.Sessions.Sessions(), s.textLanguage(r))
 		if p, ok := s.Sessions.PendingLaunch(); ok {
 			out["pending"] = p
 		}
@@ -1278,7 +1278,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	lang := s.textLanguage(r)
 	snap := map[string]any{"downloads": provider.LocalizedDownloads(s.Providers.Downloads(), lang), "sessions": []session.Session{}}
 	if s.Sessions != nil {
-		snap["sessions"] = s.Sessions.Sessions()
+		snap["sessions"] = session.LocalizedList(s.Sessions.Sessions(), lang)
 	}
 	if s.Prompts != nil {
 		snap["prompts"] = prompt.LocalizedList(s.Prompts.List(), lang)
@@ -1321,6 +1321,9 @@ func localizeEvent(ev events.Event, lang string) events.Event {
 		ev.Data = d.Localized(lang)
 	case session.Session:
 		ev.Data = d.Localized(lang)
+	case session.ReadyEvent:
+		d.Session = d.Session.Localized(lang)
+		ev.Data = d
 	}
 	return ev
 }

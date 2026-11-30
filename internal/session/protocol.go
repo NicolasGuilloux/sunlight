@@ -40,6 +40,9 @@ const (
 	MsgStarted = "started" // pid
 	MsgEnded   = "ended"   // reason, exit_code, error
 	MsgReady   = "ready"   // reason (Ready* constants), detection
+	// MsgAttention: the launch waits for an answer on the PC (code, detail),
+	// or no longer does (no code).
+	MsgAttention = "attention"
 	// `sunlight stop` -> server
 	MsgStop    = "stop"    // provider+id, or none for every session; also server -> runner
 	MsgStopped = "stopped" // after a local stop of an orphaned session; found
@@ -63,6 +66,7 @@ type Message struct {
 	Found    bool                 `json:"found,omitempty"`
 	Stopped  int                  `json:"stopped,omitempty"`
 	Code     string               `json:"code,omitempty"`
+	Detail   string               `json:"detail,omitempty"` // of Code: Steam's task for steam_waiting_user
 	Error    string               `json:"error,omitempty"`
 	// ReadyTimeoutMS is the server's --ready-timeout, sent with the plan.
 	ReadyTimeoutMS int64 `json:"ready_timeout_ms,omitempty"`

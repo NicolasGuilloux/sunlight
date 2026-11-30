@@ -218,7 +218,7 @@ func (s *Server) getStatus(ctx context.Context, _ json.RawMessage) (any, error) 
 	out["providers"] = ps
 	out["libraries"] = s.Registry.Libraries(ctx)
 	if s.Sessions != nil {
-		out["sessions"] = s.Sessions.Sessions()
+		out["sessions"] = session.LocalizedList(s.Sessions.Sessions(), s.Language)
 	}
 	if s.Sunshine != nil {
 		out["sunshine"] = s.Sunshine.Refresh(ctx).Localized(s.Language)
@@ -351,7 +351,7 @@ func (s *Server) setReady(ctx context.Context, args json.RawMessage) (any, error
 func (s *Server) listSessions(ctx context.Context, _ json.RawMessage) (any, error) {
 	out := map[string]any{"sessions": []session.Session{}}
 	if s.Sessions != nil {
-		out["sessions"] = s.Sessions.Sessions()
+		out["sessions"] = session.LocalizedList(s.Sessions.Sessions(), s.Language)
 		if p, ok := s.Sessions.PendingLaunch(); ok {
 			out["pending"] = p
 		}

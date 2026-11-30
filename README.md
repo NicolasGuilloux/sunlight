@@ -225,7 +225,7 @@ How a Steam game is followed: `steam steam://rungameid/<appid>` returns at once,
 - `match`: `any` (default: the first probe that holds) or `all` (every probe at the same time). `debounce_ms` (750): window and image probes must hold this long, so a splash screen that flashes by does not count; log and command probes count at once. `immediate: true` (no probe) is for things on screen from the start: the desktop shortcut. `steam-bigpicture` waits for the full screen window titled `Steam Big Picture Mode` of any process.
 - Every probe takes `interval_ms`. At most 8 probes.
 
-**Reasons.** `fullscreen`, `window`, `image`, `log`, `command`: the probe that made the game ready (with `all`, the last one to hold). `immediate`: nothing to wait for. `timeout`: **detection gave up** after `timeout_seconds` (else `--ready-timeout`, 2 minutes); the game may well be on screen, but nothing proved it, so a client should not drop its loading screen by itself: it offers a **Show anyway** button.
+**Reasons.** `fullscreen`, `window`, `image`, `log`, `command`: the probe that made the game ready (with `all`, the last one to hold). `immediate`: nothing to wait for. `timeout`: **detection gave up** after `timeout_seconds` (else `--ready-timeout`, 2 minutes); the game may well be on screen, but nothing proved it, so a client should not drop its loading screen by itself: it offers a **Show anyway** button. There is never a `game.ready` before the game runs. If the deadline passes while the session is still `starting` (Steam is still launching the game, or waits for an answer on the PC), there is no `game.ready`. If the game starts later, detection goes on for 30 s more, then ends as `timeout`. If the game never starts, the session fails with no `game.ready`.
 
 **Detection details.** The session and the event carry `detection`: `{"match", "elapsed_ms", "error", "probes": [{"type", "matched", "checks", "state", "score", "best_score", "threshold", "error"}]}`. `state` is the last state of the windows (`none`, `shown`, `fullscreen`), `score` and `best_score` the last and best image similarity, `error` the last problem (no display, file missing, command not found), so a `timeout` explains itself.
 
@@ -547,11 +547,20 @@ A session:
    "probes": [{"type": "fullscreen", "matched": true, "checks": 81, "state": "fullscreen"}]}}
 ```
 
-Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`. A failed session whose cause is known also has `error_code`, which stays the same in every language, and its `error` is then rendered in the client's language (`lang=`, else `Accept-Language`, else `--language`):
+Session states: `starting`, `running`, `stopping`, `orphaned` (runner gone without reporting the end), and `ended` in `game.stopped` (older servers keep the last live state there: test `ended_at`). Ended sessions carry `ended_at`, `end_reason` (`exited`, `stopped`, `failed`), `exit_code` and `error`. A failed session whose cause is known also has `error_code`, which stays the same in every language, and its `error` is then rendered in the client's language (`lang=`, else `Accept-Language`, else `--language`):
 
 - `steam_not_responding`: the Steam client did not log the launch command within `--steam-ack-timeout` (25 s). The client still runs but no longer handles commands.
 - `steam_logged_off`: the same, and Steam's connection log ends logged off.
 - `start_timeout`: the client took the command, but the game processes did not appear in time (3 min).
+- `steam_waiting_user`: the same, while Steam was waiting for an answer on the PC (see `attention` below).
+
+**Attention.** While a Steam launch is `starting`, the runner follows Steam's console log. Steam may wait more than 3 s for an answer on the PC: Spacewar shows its licence agreement (EULA) in a dialog on the display. The session then gets:
+
+- `attention_code`: `steam_waiting_user`;
+- `attention_detail`: Steam's name for the step (`ShowEula`, or another one);
+- `attention`: a text in the client's language, e.g. "Steam attend l'acceptation du contrat de licence du jeu sur le PC : affichez le stream pour répondre.".
+
+An event `game.attention` (the session) is sent when this state is set, and again when it is cleared (the dialog was answered, or the game started). Clients should show the text and offer to reveal the stream, because the dialog is on the streamed display and can be answered from there. Sunlight never answers a licence agreement for the user. If nobody answers, the launch fails at the start timeout with `error_code` `steam_waiting_user`. `attention_detail` stays on the ended session.
 
 Example: "Steam n'a pas lancé le jeu : le client Steam ne répond plus aux commandes. Redémarrez Steam sur le PC, puis réessayez." `ready` is `false` until the game is on screen; `ready_at`, `ready_reason` (`fullscreen`, `window`, `image`, `log`, `command`, `immediate`, or `timeout` when detection gave up) and `detection` are omitted until then.
 
@@ -595,7 +604,8 @@ Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game refere
 | `pairing.requested` | `{id, name, expires_at}`: a device asks to pair (the web UI shows it). |
 | `game.launch_requested` | Pending launch. |
 | `game.launch_cancelled` | Pending launch dropped by `DELETE .../launch`. |
-| `game.starting`, `game.started`, `game.stopping`, `game.stopped` | Session. |
+| `game.starting`, `game.started`, `game.stopping`, `game.stopped` | Session. In `game.stopped`, `state` is `ended`. |
+| `game.attention` | Session, whenever `attention_code` is set or cleared: the launch waits for an answer on the PC. See the session states under [API](#api). |
 | `game.ready` | Session (as in `game.started`, now with `ready`, `ready_at`, `ready_reason`, `detection`) plus `reason`: `fullscreen`, `window`, `image`, `log`, `command` or `immediate` (the game is on screen: drop the loading screen), or `timeout` (detection gave up: offer a **Show anyway** button instead). Sent once per session, after `game.started` except for `timeout` (a game whose processes take longer than the deadline to appear). See [Game ready](#game-ready). |
 | `activity.updated` | `{provider, id, name, activity, session}`: a session that counts (30 s or more, exited or stopped) was added to the play history; `activity` is the game's new summary, `session` the history entry. |
 | `marks.updated` | `{provider, id, name, favorite, hidden}`: a client marked or unmarked a favorite, or hid or showed a game. |
@@ -672,7 +682,7 @@ The web UI shows the state on the System page, with a **Restart Sunshine** butto
 
 ## Languages
 
-The texts Sunlight writes for people are sent in the client's language: download hints (also in `install.attention` and the other download events), prompt titles, messages, option labels, details and disabled reasons. Each request picks a language the same way game details do: `?lang=fr`, else the first supported language of `Accept-Language` (in its order, `q=0` left out), else `--language`, else English. The event stream picks it once, from the `GET /v1/events` request, for its snapshot and every event. Supported: `en` and `fr` (`fr-FR`, `fr_CA`... count as `fr`); others fall back as above.
+The texts Sunlight writes for people are sent in the client's language: download hints (also in `install.attention` and the other download events), prompt titles, messages, option labels, details and disabled reasons, and a session's `error` and `attention`. Sizes in these texts use decimal units: 1 GB is 10^9 bytes ("6,5 To libres"), as Apple platforms, Steam and disk makers show them. A client that formats `*_bytes` fields itself should use decimal units too, e.g. `ByteCountFormatter` with `.file` on Apple platforms, so that its numbers match these texts. Each request picks a language the same way game details do: `?lang=fr`, else the first supported language of `Accept-Language` (in its order, `q=0` left out), else `--language`, else English. The event stream picks it once, from the `GET /v1/events` request, for its snapshot and every event. Supported: `en` and `fr` (`fr-FR`, `fr_CA`... count as `fr`); others fall back as above.
 
 Machine-readable fields do not change with the language: states, ids, `prompt_id`, option `id`s, and `hint_code`, the message key of a hint (`steam.restart_waiting`, `steam.remove_waiting`, `steam.attention_dialog`, `steam.stub_attention`, `steam.restarting`, `steam.removing`, `steam.dependency_first`), for clients that want their own wording. The Sunshine status has `reason_code` and `busy_code` the same way. Library labels and paths in prompts, game names and texts written by custom provider definitions are shown as they are. MCP tools use `--language`; the logs stay in English.
 

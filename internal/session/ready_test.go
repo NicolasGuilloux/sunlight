@@ -390,11 +390,25 @@ func TestReadyTimeoutTellsWhatWasTried(t *testing.T) {
 	w.finish(t)
 }
 
+// The deadline passing before the game runs (Spacewar on Mewenn: Steam
+// waiting on its EULA) reports nothing: a session that never started must
+// not look ready. Once the game starts, the probes get ReadyAfterStart.
 func TestReadyTimeoutBeforeTheGameStarts(t *testing.T) {
+	orig := ReadyAfterStart
+	ReadyAfterStart = 100 * time.Millisecond
+	t.Cleanup(func() { ReadyAfterStart = orig })
 	w := startWatch(readyRunner(&fakeDisplay{}), plan(provider.ReadyConfig{}), nil, 50*time.Millisecond)
+	w.none(t, 200*time.Millisecond)
+	close(w.started)
 	if r := w.report(t, 2*time.Second); r.reason != ReadyTimeout {
 		t.Fatalf("reason %q", r.reason)
 	}
+	w.finish(t)
+
+	// Never started: never ready, the watcher just ends with the session.
+	w = startWatch(readyRunner(&fakeDisplay{}), plan(provider.ReadyConfig{}), nil, 50*time.Millisecond)
+	w.none(t, 200*time.Millisecond)
+	close(w.done)
 	w.finish(t)
 }
 
