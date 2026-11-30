@@ -62,6 +62,15 @@ func (c *idleCursor) step(x, y int, window uint32, now time.Time) cursorAction {
 	return cursorKeep
 }
 
+// rebase takes the position after a nudge as the new reference without
+// counting it as a move: Xwayland's idea of the pointer is stale until
+// the pointer enters one of its windows, and the nudge corrects it.
+func (c *idleCursor) rebase(x, y int, window uint32) {
+	if c.known {
+		c.x, c.y, c.window = x, y, window
+	}
+}
+
 // ready is the game on screen: hide now when the pointer has not moved
 // since the first sample (or idle ago), and hide again when hidden.
 func (c *idleCursor) ready(now time.Time) cursorAction {

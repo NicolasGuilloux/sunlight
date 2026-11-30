@@ -65,3 +65,22 @@ func TestIdleCursorReady(t *testing.T) {
 		t.Errorf("no sample yet: %v", a)
 	}
 }
+
+// After a nudge, the position Xwayland reports (stale before, real after)
+// is the new reference, not a move: the pointer stays idle and hidden.
+func TestIdleCursorRebase(t *testing.T) {
+	t0 := time.Now()
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	c := idleCursor{idle: time.Second}
+	c.step(191, 243, 1, at(0))
+	c.rebase(192, 215, 2) // Mewenn: stale 191,243, real 192,215
+	if a := c.ready(at(300)); a != cursorHide {
+		t.Fatalf("ready after a nudge: %v", a)
+	}
+	if a := c.step(192, 215, 2, at(550)); a != cursorKeep {
+		t.Errorf("sample at the rebased position: %v", a)
+	}
+	if a := c.step(230, 215, 2, at(800)); a != cursorShow {
+		t.Errorf("a real move after the rebase: %v", a)
+	}
+}

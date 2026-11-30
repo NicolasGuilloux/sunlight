@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ type fakeHider struct {
 func newFakeHider(t *testing.T) *fakeHider {
 	h := &fakeHider{}
 	orig := hideIdleCursor
-	hideIdleCursor = func(d time.Duration, stop, ready <-chan struct{}) error {
+	hideIdleCursor = func(d time.Duration, stop, ready <-chan struct{}, _ *slog.Logger) error {
 		h.idle.Store(int64(d))
 		h.running.Add(1)
 		defer h.running.Add(-1)

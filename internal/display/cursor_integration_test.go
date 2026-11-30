@@ -3,6 +3,7 @@
 package display
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 )
@@ -16,7 +17,7 @@ func TestX11HideIdleCursor(t *testing.T) {
 	for _, readyAfter := range []time.Duration{150 * time.Millisecond, 10 * time.Millisecond} {
 		stop, ready := make(chan struct{}), make(chan struct{})
 		done := make(chan error, 1)
-		go func() { done <- HideIdleCursor(50*time.Millisecond, stop, ready) }()
+		go func() { done <- HideIdleCursor(50*time.Millisecond, stop, ready, slog.Default()) }()
 		time.Sleep(readyAfter)
 		close(ready)
 		time.Sleep(100 * time.Millisecond)

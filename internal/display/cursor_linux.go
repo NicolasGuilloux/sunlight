@@ -2,6 +2,7 @@ package display
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jezek/xgb"
@@ -9,19 +10,28 @@ import (
 	"github.com/jezek/xgb/xproto"
 )
 
-// CursorPoll is how often HideIdleCursor samples the pointer.
-var CursorPoll = 250 * time.Millisecond
+// CursorPoll is how often HideIdleCursor samples the pointer, and
+// NudgeEvery the shortest time between two nudges.
+var CursorPoll, NudgeEvery = 250 * time.Millisecond, 2 * time.Second
+
+// nudgeSettle lets KWin and Xwayland handle a nudge before the pointer is
+// read again.
+const nudgeSettle = 100 * time.Millisecond
 
 // HideIdleCursor hides the X cursor (XFixes, on the whole screen) once the
 // pointer has not moved for idle (counted from the call: a pointer left
 // still before it is idle), and shows it again when it moves, until stop
 // is closed. A receive on ready (the game is on screen) hides it at once
 // when it has not moved; the hide is sent again then, and when the window
-// under the pointer changes. On a rootless Xwayland (KWin on steam-headless) it hides
-// the cursor over X windows: games through Proton, SDL2 or Unity, and the
-// Steam client. The X server shows the cursor again when the connection
+// under the pointer changes. On a rootless Xwayland (KWin on
+// steam-headless) it hides the cursor over X windows: games through
+// Proton, SDL2 or Unity, and the Steam client. KWin gives no pointer focus
+// to a window that appears under a still pointer, so the hide would not
+// reach the cursor it draws: at the start, at ready and on a window change
+// the pointer is nudged first (nudgePointer, a net-zero motion through a
+// writable evdev pointer, at most every NudgeEvery). The X server shows the cursor again when the connection
 // closes, so a killed runner leaves nothing hidden.
-func HideIdleCursor(idle time.Duration, stop, ready <-chan struct{}) error {
+func HideIdleCursor(idle time.Duration, stop, ready <-chan struct{}, log *slog.Logger) error {
 	name := displayName()
 	if name == "" {
 		return fmt.Errorf("%w: DISPLAY is not set and no X server socket was found", ErrNoDisplay)
@@ -63,14 +73,54 @@ func HideIdleCursor(idle time.Duration, stop, ready <-chan struct{}) error {
 		}
 		return nil
 	}
-	sample := func(now time.Time) error {
+	query := func() (*xproto.QueryPointerReply, error) {
 		p, err := xproto.QueryPointer(c, root).Reply()
 		if err != nil {
-			return fmt.Errorf("query pointer: %w", err)
+			return nil, fmt.Errorf("query pointer: %w", err)
 		}
-		return apply(ic.step(int(p.RootX), int(p.RootY), uint32(p.Child), now))
+		return p, nil
+	}
+	dev := pointerDevice()
+	if dev == "" {
+		log.Info("no writable pointer device: a still pointer may stay shown over a new window")
+	}
+	var lastNudge time.Time
+	// refresh nudges the pointer and takes where Xwayland then sees it.
+	refresh := func(now time.Time) error {
+		if dev == "" || now.Sub(lastNudge) < NudgeEvery {
+			return nil
+		}
+		lastNudge = now
+		if err := nudgePointer(dev); err != nil {
+			log.Info("cannot nudge the pointer", "err", err)
+			dev = ""
+			return nil
+		}
+		time.Sleep(nudgeSettle)
+		p, err := query()
+		if err != nil {
+			return err
+		}
+		ic.rebase(int(p.RootX), int(p.RootY), uint32(p.Child))
+		return nil
+	}
+	sample := func(now time.Time) error {
+		p, err := query()
+		if err != nil {
+			return err
+		}
+		a := ic.step(int(p.RootX), int(p.RootY), uint32(p.Child), now)
+		if a == cursorReassert { // a new window under a still pointer
+			if err := refresh(now); err != nil {
+				return err
+			}
+		}
+		return apply(a)
 	}
 	if err := sample(time.Now()); err != nil {
+		return err
+	}
+	if err := refresh(time.Now()); err != nil {
 		return err
 	}
 	tick := time.NewTicker(CursorPoll)
@@ -82,7 +132,12 @@ func HideIdleCursor(idle time.Duration, stop, ready <-chan struct{}) error {
 			return nil
 		case <-ready:
 			ready = nil
-			err = apply(ic.ready(time.Now()))
+			now := time.Now()
+			if a := ic.ready(now); a != cursorKeep {
+				if err = refresh(now); err == nil {
+					err = apply(a)
+				}
+			}
 		case now := <-tick.C:
 			err = sample(now)
 		}

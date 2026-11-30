@@ -173,7 +173,7 @@ func (r *Runner) startIdleCursor(ready func(reason string, d Detection)) func(re
 	r.cursor.wg.Add(1)
 	go func() {
 		defer r.cursor.wg.Done()
-		if err := hideIdleCursor(r.HideIdleCursor, r.cursor.stop, shown); err != nil {
+		if err := hideIdleCursor(r.HideIdleCursor, r.cursor.stop, shown, r.Log); err != nil {
 			r.Log.Info("cannot hide the idle cursor", "err", err)
 		}
 	}()
