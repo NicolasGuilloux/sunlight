@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 )
 
 // Kind of prompt.
@@ -48,6 +49,10 @@ const (
 const DefaultTTL = 10 * time.Minute
 
 // Option is one possible answer.
+//
+// The *Text fields, when set, are the translatable form of the strings next
+// to them: the manager fills the strings from them (in its language), and
+// Localized renders them in a client's language.
 type Option struct {
 	ID             string `json:"id"`
 	Label          string `json:"label"`
@@ -55,6 +60,10 @@ type Option struct {
 	Recommended    bool   `json:"recommended,omitempty"`
 	Disabled       bool   `json:"disabled,omitempty"`
 	DisabledReason string `json:"disabled_reason,omitempty"`
+
+	LabelText          *i18n.Text `json:"-"`
+	DetailText         *i18n.Text `json:"-"`
+	DisabledReasonText *i18n.Text `json:"-"`
 }
 
 // Prompt is a question asked by a provider. Providers fill Provider,
@@ -73,6 +82,39 @@ type Prompt struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	State     State     `json:"state"`
 	Answer    string    `json:"answer,omitempty"`
+
+	// TitleText and MessageText: see Option.
+	TitleText   *i18n.Text `json:"-"`
+	MessageText *i18n.Text `json:"-"`
+}
+
+// Localized returns a copy of p with its texts in lang.
+func (p Prompt) Localized(lang string) Prompt {
+	p = clonePrompt(p)
+	render(&p.Title, p.TitleText, lang)
+	render(&p.Message, p.MessageText, lang)
+	for i := range p.Options {
+		o := &p.Options[i]
+		render(&o.Label, o.LabelText, lang)
+		render(&o.Detail, o.DetailText, lang)
+		render(&o.DisabledReason, o.DisabledReasonText, lang)
+	}
+	return p
+}
+
+// LocalizedList localizes each prompt.
+func LocalizedList(ps []Prompt, lang string) []Prompt {
+	out := make([]Prompt, len(ps))
+	for i, p := range ps {
+		out[i] = p.Localized(lang)
+	}
+	return out
+}
+
+func render(s *string, t *i18n.Text, lang string) {
+	if t != nil {
+		*s = t.String(lang)
+	}
 }
 
 // option returns the option with id.
@@ -129,7 +171,8 @@ type Manager struct {
 	// Keep is how long a closed prompt can still be read by id, so a late
 	// answer gets prompt_closed rather than prompt_not_found (1 h when 0).
 	Keep time.Duration
-	// Language of the labels the manager writes (the confirm options):
+	// Language of the strings of a prompt as stored (from its *Text fields;
+	// the API renders them again in each client's language):
 	// "fr" or anything else for English.
 	Language string
 
@@ -181,13 +224,19 @@ func newID() string {
 // confirmOptions are the options of a confirm prompt, in the server
 // language.
 func (m *Manager) confirmOptions() []Option {
-	if strings.HasPrefix(strings.ToLower(m.Language), "fr") {
-		return []Option{{ID: OptionOK, Label: "OK", Recommended: true}, {ID: OptionCancel, Label: "Annuler"}}
+	return []Option{
+		{ID: OptionOK, LabelText: i18n.New(i18n.PromptOK).Ptr(), Recommended: true},
+		{ID: OptionCancel, LabelText: i18n.New(i18n.PromptCancel).Ptr()},
 	}
-	return []Option{{ID: OptionOK, Label: "OK", Recommended: true}, {ID: OptionCancel, Label: "Cancel"}}
 }
 
 func (m *Manager) normalize(p Prompt) (Prompt, error) {
+	if p.Kind == KindConfirm && len(p.Options) == 0 {
+		p.Options = m.confirmOptions()
+	}
+	// The strings, in the server language, for the clients that get the
+	// prompt as it is (MCP, logs).
+	p = p.Localized(m.Language)
 	if p.Provider == "" {
 		return p, fmt.Errorf("%w: no provider", ErrInvalid)
 	}

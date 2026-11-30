@@ -24,7 +24,7 @@ func (s *Server) handlePrompts(w http.ResponseWriter, r *http.Request) {
 	if !s.promptsAvailable(w) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"prompts": s.Prompts.List()})
+	writeJSON(w, http.StatusOK, map[string]any{"prompts": prompt.LocalizedList(s.Prompts.List(), s.textLanguage(r))})
 }
 
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +36,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		s.promptError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, p.Localized(s.textLanguage(r)))
 }
 
 func (s *Server) handlePromptAnswer(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +57,7 @@ func (s *Server) handlePromptAnswer(w http.ResponseWriter, r *http.Request) {
 		s.promptError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, p.Localized(s.textLanguage(r)))
 }
 
 func (s *Server) handlePromptCancel(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +71,7 @@ func (s *Server) handlePromptCancel(w http.ResponseWriter, r *http.Request) {
 		s.promptError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, p.Localized(s.textLanguage(r)))
 }
 
 func (s *Server) promptError(w http.ResponseWriter, err error) {

@@ -32,21 +32,21 @@ func TestStreamingFromSockets(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "sunshine.log"), []byte("Info: CLIENT CONNECTED\n"), 0o644)
 
 	fakeSockets(t, idleTable(), nil)
-	if busy, why := w.Streaming(); busy {
+	if busy, why := streamingEN(w); busy {
 		t.Errorf("idle Sunshine seen as streaming: %s", why)
 	}
 	for _, port := range []int{47998, 47999, 48000} {
 		tab := idleTable()
 		tab.udp[port] = true
 		fakeSockets(t, tab, nil)
-		if busy, why := w.Streaming(); !busy || !strings.Contains(why, "streaming") {
+		if busy, why := streamingEN(w); !busy || !strings.Contains(why, "streaming") {
 			t.Errorf("udp %d: %v %q", port, busy, why)
 		}
 	}
 	tab := idleTable()
 	tab.established[48010] = true
 	fakeSockets(t, tab, nil)
-	if busy, why := w.Streaming(); !busy || !strings.Contains(why, "starting") {
+	if busy, why := streamingEN(w); !busy || !strings.Contains(why, "starting") {
 		t.Errorf("rtsp handshake: %v %q", busy, why)
 	}
 
@@ -56,11 +56,11 @@ func TestStreamingFromSockets(t *testing.T) {
 	w.ConfigFile = conf
 	tab = socketTable{udp: map[int]bool{47998: true}, listen: map[int]bool{49995: true, 50000: true, 50021: true}, established: map[int]bool{}}
 	fakeSockets(t, tab, nil)
-	if busy, _ := w.Streaming(); busy {
+	if busy, _ := streamingEN(w); busy {
 		t.Error("default video port counted with port = 50000")
 	}
 	tab.udp[50009] = true
-	if busy, _ := w.Streaming(); !busy {
+	if busy, _ := streamingEN(w); !busy {
 		t.Error("video port 50009 not seen")
 	}
 }
@@ -74,18 +74,18 @@ func TestStreamingFallsBackToTheLog(t *testing.T) {
 	// the socket table proves nothing.
 	fakeSockets(t, socketTable{udp: map[int]bool{}, listen: map[int]bool{22: true}, established: map[int]bool{}}, nil)
 	os.WriteFile(logf, []byte(readFixture(t, "sunshine-stream.log")), 0o644)
-	if busy, why := w.Streaming(); !busy || !strings.Contains(why, "log") {
+	if busy, why := streamingEN(w); !busy || !strings.Contains(why, "log") {
 		t.Errorf("log with an open stream: %v %q", busy, why)
 	}
 	os.WriteFile(logf, []byte(readFixture(t, "sunshine-stream.log")+readFixture(t, "sunshine-stream-end.log")), 0o644)
-	if busy, why := w.Streaming(); busy {
+	if busy, why := streamingEN(w); busy {
 		t.Errorf("log after the stream ended: %q", why)
 	}
 
 	// No socket table, no log: assume a stream.
 	fakeSockets(t, socketTable{}, errors.New("no table"))
 	os.Remove(logf)
-	if busy, why := w.Streaming(); !busy || !strings.Contains(why, "cannot tell") {
+	if busy, why := streamingEN(w); !busy || !strings.Contains(why, "cannot tell") {
 		t.Errorf("nothing readable: %v %q", busy, why)
 	}
 	// log_path from sunshine.conf.
@@ -94,7 +94,7 @@ func TestStreamingFallsBackToTheLog(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "logs"), 0o755)
 	os.WriteFile(filepath.Join(dir, "logs", "s.log"), []byte("Info: Configuration UI available at [https://localhost:47990]\n"), 0o644)
 	w.ConfigFile = conf
-	if busy, why := w.Streaming(); busy {
+	if busy, why := streamingEN(w); busy {
 		t.Errorf("fresh log: %q", why)
 	}
 }
@@ -127,4 +127,10 @@ func readFixture(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// streamingEN is Streaming with the reason in English.
+func streamingEN(w StreamWatch) (bool, string) {
+	busy, why := w.Streaming()
+	return busy, why.String("en")
 }

@@ -2,7 +2,6 @@ package steam
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
 
@@ -101,7 +101,7 @@ type request struct {
 	// hold: the stub waits for a client restart (no expiry, hint shown);
 	// restarted: a client restart already happened for it.
 	hold      bool
-	holdHint  string
+	holdHint  i18n.Text
 	restarted bool
 	// remove: an uninstall (or the cancel of a download) done by removing
 	// the app's manifest and files while the client restarts, instead of
@@ -424,8 +424,6 @@ func (t *Tracker) attentionAfter(req *request) time.Duration {
 	return t.AttentionAfter
 }
 
-const attentionHint = "No reaction from Steam yet: the client may be showing a dialog that needs a click on the PC."
-
 func (t *Tracker) requestDownload(req *request) provider.Download {
 	d := provider.Download{
 		Provider:    ProviderID,
@@ -438,7 +436,7 @@ func (t *Tracker) requestDownload(req *request) provider.Download {
 	if req.uninstall {
 		d.State = provider.StateUninstalling
 	}
-	d.Hint = req.hint()
+	d.SetHint(req.hint())
 	d.PromptID = req.promptID
 	t.markDependency(&d, req.appid)
 	return d
@@ -446,16 +444,16 @@ func (t *Tracker) requestDownload(req *request) provider.Download {
 
 // hint explains a request that waits: for a restart, or with no reaction
 // from the client.
-func (req *request) hint() string {
+func (req *request) hint() i18n.Text {
 	switch {
 	case req.hold:
 		return req.holdHint
 	case req.attention && req.stubPath != "":
-		return hintStubAttention
+		return i18n.New(i18n.SteamStubAttention)
 	case req.attention:
-		return attentionHint
+		return i18n.New(i18n.SteamAttentionDialog)
 	}
-	return ""
+	return i18n.Text{}
 }
 
 func (t *Tracker) download(a *trackedApp) provider.Download {
@@ -474,14 +472,14 @@ func (t *Tracker) download(a *trackedApp) provider.Download {
 	}
 	if req := t.requests[a.m.AppID]; req != nil {
 		d.RequestedAt = req.at
-		d.Hint = req.hint()
+		d.SetHint(req.hint())
 		if req.uninstall && d.State != provider.StateUninstalling {
 			d.State = provider.StateUninstalling
 		}
 	}
 	t.markDependency(&d, a.m.AppID)
 	if d.Hint == "" && !d.Dependency && d.State == provider.StateQueued {
-		d.Hint = t.dependencyHint(a.m.AppID)
+		d.SetHint(t.dependencyHint(a.m.AppID))
 	}
 	return d
 }
@@ -526,7 +524,7 @@ func (t *Tracker) RequestStub(appid uint32, name, path string, mod time.Time, si
 // ids: stub installs not taken over and removals, each without a restart
 // for them yet. reason says why the restart waits ("" when it happens now:
 // restarting records it, they will not need another).
-func (t *Tracker) HoldRestart(reason string, restarting bool) (installs, removals []uint32) {
+func (t *Tracker) HoldRestart(reason i18n.Text, restarting bool) (installs, removals []uint32) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.defaults()
@@ -535,15 +533,15 @@ func (t *Tracker) HoldRestart(reason string, restarting bool) (installs, removal
 		case req.restarted:
 			continue
 		case req.remove:
-			req.holdHint = hintRemoving
+			req.holdHint = i18n.New(i18n.SteamRemoving)
 			if !restarting {
-				req.holdHint = fmt.Sprintf(hintRemoveWaiting, reason)
+				req.holdHint = i18n.New(i18n.SteamRemoveWaiting, reason)
 			}
 			removals = append(removals, id)
 		case !req.uninstall && req.stubPath != "" && req.stubPending():
-			req.holdHint = hintRestarting
+			req.holdHint = i18n.New(i18n.SteamRestarting)
 			if !restarting {
-				req.holdHint = fmt.Sprintf(hintRestartWaiting, reason)
+				req.holdHint = i18n.New(i18n.SteamRestartWaiting, reason)
 			}
 			installs = append(installs, id)
 		default:
@@ -564,7 +562,7 @@ func (t *Tracker) ReleaseHolds() {
 	now := t.now()
 	for _, req := range t.requests {
 		if req.hold {
-			req.hold, req.holdHint, req.at, req.attention = false, "", now, false
+			req.hold, req.holdHint, req.at, req.attention = false, i18n.Text{}, now, false
 		}
 	}
 }
@@ -650,7 +648,8 @@ func (t *Tracker) DropRequest(appid uint32) (provider.Download, bool) {
 	}
 	delete(t.requests, appid)
 	d := t.requestDownload(req)
-	d.State, d.Hint, d.UpdatedAt = provider.StateNotInstalled, "", t.now()
+	d.State, d.UpdatedAt = provider.StateNotInstalled, t.now()
+	d.SetHint(i18n.Text{})
 	return d, true
 }
 

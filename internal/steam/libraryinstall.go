@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/vdf"
@@ -264,18 +265,10 @@ func (s *Provider) appInfo(appid uint32) (AppInfo, error) {
 // library (id = path), free space as detail, the default library
 // recommended, libraries too small for need (when known) disabled.
 func (s *Provider) libraryPrompt(appid uint32, name string, libs []provider.Library, need int64) prompt.Prompt {
-	fr := strings.HasPrefix(strings.ToLower(s.cfg.Language), "fr")
 	p := prompt.Prompt{Provider: ProviderID, GameID: strconv.FormatUint(uint64(appid), 10), GameName: name, Kind: prompt.KindChoice}
-	if fr {
-		p.Title = fmt.Sprintf("Où installer %s ?", name)
-		if need > 0 {
-			p.Message = fmt.Sprintf("Taille estimée : %s.", formatBytes(need, true))
-		}
-	} else {
-		p.Title = fmt.Sprintf("Where to install %s?", name)
-		if need > 0 {
-			p.Message = fmt.Sprintf("Estimated size: %s.", formatBytes(need, false))
-		}
+	p.TitleText = i18n.New(i18n.SteamPromptWhere, name).Ptr()
+	if need > 0 {
+		p.MessageText = i18n.New(i18n.SteamPromptSize, i18n.Bytes(need)).Ptr()
 	}
 	steamLibs, _ := s.tracker.Libraries()
 	labels := map[string]LibraryFolder{}
@@ -296,19 +289,11 @@ func (s *Provider) libraryPrompt(appid uint32, name string, libs []provider.Libr
 			o.Label = fmt.Sprintf("%s (%s)", l.Label, l.Path)
 		}
 		if l.TotalBytes > 0 {
-			if fr {
-				o.Detail = formatBytes(l.FreeBytes, true) + " libres"
-			} else {
-				o.Detail = formatBytes(l.FreeBytes, false) + " free"
-			}
+			o.DetailText = i18n.New(i18n.SteamPromptFree, i18n.Bytes(l.FreeBytes)).Ptr()
 		}
 		if need > 0 && l.TotalBytes > 0 && need > l.FreeBytes {
 			o.Disabled = true
-			if fr {
-				o.DisabledReason = fmt.Sprintf("Espace insuffisant : %s nécessaires", formatBytes(need, true))
-			} else {
-				o.DisabledReason = fmt.Sprintf("Not enough space: %s needed", formatBytes(need, false))
-			}
+			o.DisabledReasonText = i18n.New(i18n.SteamPromptNoSpace, i18n.Bytes(need)).Ptr()
 		}
 		p.Options = append(p.Options, o)
 	}
@@ -330,7 +315,7 @@ func (s *Provider) libraryPrompt(appid uint32, name string, libs []provider.Libr
 	if def >= 0 {
 		p.Options[def].Recommended = true
 	}
-	return p
+	return p.Localized(s.cfg.Language) // the API renders it again per client
 }
 
 // lastInstallFolder reads LastInstallFolderIndex from the user's
@@ -354,32 +339,6 @@ func lastInstallFolder(root, steamID64 string) (int, bool) {
 	}
 	n, err := strconv.Atoi(v)
 	return n, err == nil
-}
-
-// formatBytes writes n as "412 GB" ("412 Go" in French), binary units as
-// the Steam client shows them.
-func formatBytes(n int64, fr bool) string {
-	units := []string{"B", "KB", "MB", "GB", "TB"}
-	if fr {
-		units = []string{"o", "Ko", "Mo", "Go", "To"}
-	}
-	f := float64(n)
-	i := 0
-	for f >= 1024 && i < len(units)-1 {
-		f /= 1024
-		i++
-	}
-	var s string
-	if f < 10 && i > 0 {
-		s = strconv.FormatFloat(f, 'f', 1, 64)
-		s = strings.TrimSuffix(s, ".0")
-	} else {
-		s = strconv.FormatFloat(f, 'f', 0, 64)
-	}
-	if fr {
-		s = strings.ReplaceAll(s, ".", ",")
-	}
-	return s + " " + units[i]
 }
 
 // WriteStubManifest writes steamapps/appmanifest_<appid>.acf in library: an

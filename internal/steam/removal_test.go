@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
 
@@ -51,15 +52,15 @@ func waitGone(t *testing.T, path string) {
 func TestUninstallRestartRemovesTheGame(t *testing.T) {
 	e := newLibEnv(t, LibraryInstallManifest)
 	installedApp(t, e, e.in.Extra, 1030300, "Hollow Knight Silksong", FlagFullyInstalled)
-	busy := make(chan string, 1)
-	busy <- "a Sunshine stream is running"
-	e.s.SetBusy(func() string {
+	busy := make(chan i18n.Text, 1)
+	busy <- i18n.New(i18n.BusyStreaming)
+	e.s.SetBusy(func() i18n.Text {
 		select {
 		case r := <-busy:
 			busy <- r
 			return r
 		default:
-			return ""
+			return i18n.Text{}
 		}
 	})
 	ctx := context.Background()
@@ -70,10 +71,14 @@ func TestUninstallRestartRemovesTheGame(t *testing.T) {
 	if len(e.l.uris) != 0 {
 		t.Fatalf("uris %v: steam://uninstall opens a dialog", e.l.uris)
 	}
-	waitHint(t, e.s, "a Sunshine stream is running")
+	waitHint(t, e.s, "a Moonlight client is streaming from Sunshine")
 	dl := e.s.Downloads()
-	if dl[0].State != provider.StateUninstalling {
+	if dl[0].State != provider.StateUninstalling || dl[0].HintCode != i18n.SteamRemoveWaiting {
 		t.Errorf("download %+v", dl[0])
+	}
+	// A French client gets the hint, and the reason in it, in French.
+	if fr := dl[0].Localized("fr").Hint; fr != "Steam redémarrera pour supprimer le jeu, sans fenêtre de confirmation, dès qu'aucun jeu ni stream ne sera en cours (un client Moonlight est en stream sur Sunshine)." {
+		t.Errorf("french hint %q", fr)
 	}
 	if err := e.s.Uninstall(ctx, "1030300"); err != nil { // again: nothing more
 		t.Fatal(err)

@@ -1,12 +1,12 @@
 package steam
 
 import (
-	"fmt"
 	"path/filepath"
 	"strconv"
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
 
@@ -110,14 +110,14 @@ func (t *Tracker) ref(id uint32, name string) events.GameRef {
 
 // dependencyHint explains a queued game waiting for a dependency being
 // installed for it ("" otherwise).
-func (t *Tracker) dependencyHint(id uint32) string {
+func (t *Tracker) dependencyHint(id uint32) i18n.Text {
 	for oid, a := range t.apps {
 		if oid == id || a.state != provider.StateDownloading {
 			continue
 		}
 		if dep, parent := t.dependencyOf(oid, a.m.Name); dep && parent == id {
-			return fmt.Sprintf("Steam installs %s first.", a.m.Name)
+			return i18n.New(i18n.SteamDependencyFirst, a.m.Name)
 		}
 	}
-	return ""
+	return i18n.Text{}
 }

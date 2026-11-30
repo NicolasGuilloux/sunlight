@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os/exec"
 	"time"
+
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 )
 
 // A running Steam client reads the app manifests only when it starts:
@@ -20,14 +22,6 @@ const (
 	defaultRestartDelay = 5 * time.Second  // gathers installs requested together
 	defaultRestartPoll  = 30 * time.Second // recheck while busy
 	defaultClientBack   = 90 * time.Second // wait for a supervisor to restart the client
-)
-
-const (
-	hintRestartWaiting = "Steam restarts to start the install as soon as no game or stream is running (%s)."
-	hintRestarting     = "Restarting Steam to start the install."
-	hintStubAttention  = "Steam has not picked up the install yet."
-	hintRemoveWaiting  = "Steam restarts to remove the game, without its dialog, as soon as no game or stream is running (%s)."
-	hintRemoving       = "Restarting Steam to remove the game."
 )
 
 // scheduleRestart restarts the client in the background once the stub
@@ -71,11 +65,12 @@ func (s *Provider) restartOnce() {
 	time.Sleep(delay)
 	logged := ""
 	for {
-		reason := s.busy()
-		if reason == "" {
+		why := s.busy()
+		if why.IsZero() {
 			break
 		}
-		if installs, removals := s.tracker.HoldRestart(reason, false); len(installs)+len(removals) == 0 {
+		reason := why.String(i18n.English)
+		if installs, removals := s.tracker.HoldRestart(why, false); len(installs)+len(removals) == 0 {
 			return // cancelled meanwhile
 		}
 		if reason != logged {
@@ -84,7 +79,7 @@ func (s *Provider) restartOnce() {
 		}
 		time.Sleep(poll)
 	}
-	installs, removals := s.tracker.HoldRestart("", true)
+	installs, removals := s.tracker.HoldRestart(i18n.Text{}, true)
 	if len(installs)+len(removals) == 0 {
 		return // taken over, cancelled, or covered by the previous restart
 	}
@@ -114,25 +109,25 @@ func (s *Provider) restartOnce() {
 	}
 }
 
-// busy says why the client must not restart now ("" when it may): a
+// busy says why the client must not restart now (empty when it may): a
 // Sunlight session or queued launch (Config.Busy), or a Steam game running.
-func (s *Provider) busy() string {
+func (s *Provider) busy() i18n.Text {
 	s.rmu.Lock()
 	f := s.cfg.Busy
 	s.rmu.Unlock()
 	if f != nil {
-		if r := f(); r != "" {
+		if r := f(); !r.IsZero() {
 			return r
 		}
 	}
 	if id := s.gameRunning(s.cfg.Root); id != 0 {
-		return fmt.Sprintf("Steam app %d is running", id)
+		return i18n.New(i18n.BusySteamApp, id)
 	}
-	return ""
+	return i18n.Text{}
 }
 
 // SetBusy sets Config.Busy after New (the session manager comes later).
-func (s *Provider) SetBusy(f func() string) {
+func (s *Provider) SetBusy(f func() i18n.Text) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
 	s.cfg.Busy = f

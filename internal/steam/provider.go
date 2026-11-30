@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 	"github.com/NicolasGuilloux/sunlight/internal/prompt"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/sysinfo"
@@ -69,9 +70,9 @@ type Config struct {
 	// command). Default: `<ClientCmd> -shutdown`, wait for the client to
 	// come back (restarted by a supervisor), else `<ClientCmd> -silent`.
 	RestartCmd string
-	// Busy says why the client must not restart now ("" when it may), e.g.
+	// Busy says why the client must not restart now (empty when it may), e.g.
 	// a game session or a stream. Running Steam games are always checked.
-	Busy func() string
+	Busy func() i18n.Text
 	// RestartDelay gathers installs before the restart (default 5 s),
 	// RestartPoll is the recheck period while busy (default 30 s) and
 	// ClientBackTimeout how long the client may take to exit, then to come

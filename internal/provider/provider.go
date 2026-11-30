@@ -12,6 +12,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 )
 
 // Provider is a source of games.
@@ -388,8 +390,12 @@ type Download struct {
 	RequestedAt time.Time `json:"requested_at,omitzero"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	// Hint is a human-readable note, e.g. when the store client seems to wait
-	// for a confirmation on the PC.
-	Hint string `json:"hint,omitempty"`
+	// for a confirmation on the PC. Set with SetHint: the API sends it in the
+	// client's language (Localized); HintCode is its message key, the same in
+	// every language.
+	Hint     string     `json:"hint,omitempty"`
+	HintCode string     `json:"hint_code,omitempty"`
+	HintText *i18n.Text `json:"-"`
 	// PromptID is the open prompt the install waits for (state
 	// install_requested), e.g. which library to install into.
 	PromptID string `json:"prompt_id,omitempty"`
@@ -399,6 +405,31 @@ type Download struct {
 	// than as a game of its own.
 	Dependency   bool   `json:"dependency,omitempty"`
 	DependencyOf string `json:"dependency_of,omitempty"`
+}
+
+// SetHint sets the hint (Hint in English until Localized; an empty text
+// clears it).
+func (d *Download) SetHint(t i18n.Text) {
+	d.HintText = t.Ptr()
+	d.Hint = t.String(i18n.English)
+	d.HintCode = t.Key
+}
+
+// Localized returns d with its hint in lang.
+func (d Download) Localized(lang string) Download {
+	if d.HintText != nil {
+		d.Hint = d.HintText.String(lang)
+	}
+	return d
+}
+
+// LocalizedDownloads localizes each download (a new slice).
+func LocalizedDownloads(dl []Download, lang string) []Download {
+	out := make([]Download, len(dl))
+	for i, d := range dl {
+		out[i] = d.Localized(lang)
+	}
+	return out
 }
 
 // Library is a place where games are installed.

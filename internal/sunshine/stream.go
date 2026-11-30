@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 )
 
 // Is a Moonlight client streaming from Sunshine right now? Sunlight asks
@@ -60,7 +62,7 @@ var readSockets = platformSockets
 
 // Streaming reports whether a client streams (or may: when Sunshine's
 // state cannot be read), with the reason.
-func (w StreamWatch) Streaming() (bool, string) {
+func (w StreamWatch) Streaming() (bool, i18n.Text) {
 	conf := map[string]string{}
 	if w.ConfigFile != "" {
 		if b, err := os.ReadFile(w.ConfigFile); err == nil {
@@ -77,11 +79,11 @@ func (w StreamWatch) Streaming() (bool, string) {
 		case !t.listen[base+offHTTPS] && !t.listen[base] && !t.listen[base+offRTSP]:
 			sockErr = fmt.Errorf("Sunshine's ports (%d, %d, %d) are not visible from here", base+offHTTPS, base, base+offRTSP)
 		case t.udp[base+offVideo] || t.udp[base+offControl] || t.udp[base+offAudio]:
-			return true, "a Moonlight client is streaming from Sunshine"
+			return true, i18n.New(i18n.BusyStreaming)
 		case t.established[base+offRTSP]:
-			return true, "a Moonlight client is starting a stream from Sunshine"
+			return true, i18n.New(i18n.BusyStreamStarting)
 		default:
-			return false, ""
+			return false, i18n.Text{}
 		}
 	} else {
 		sockErr = err
@@ -95,11 +97,11 @@ func (w StreamWatch) Streaming() (bool, string) {
 	}
 	if b, err := os.ReadFile(logPath); err == nil {
 		if logStreaming(b) {
-			return true, "a Moonlight client is streaming from Sunshine (its log)"
+			return true, i18n.New(i18n.BusyStreamingLog)
 		}
-		return false, ""
+		return false, i18n.Text{}
 	}
-	return true, fmt.Sprintf("cannot tell whether Sunshine is streaming (%v, log unreadable)", sockErr)
+	return true, i18n.New(i18n.BusyStreamUnknown, sockErr.Error())
 }
 
 // logStreaming reads a Sunshine log: does a stream remain after the last

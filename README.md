@@ -159,7 +159,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--steamgriddb-api-key` / `--steamgriddb-api-key-file` | | [SteamGridDB API key](https://www.steamgriddb.com/profile/preferences/api). Enables SteamGridDB artwork for every provider. Can also be set in the web UI (**Settings › Artwork and metadata**); a flag or environment value wins and cannot be changed there. |
 | `--igdb-client-id`, `--igdb-client-secret` / `--igdb-client-secret-file` | | Twitch application credentials for IGDB metadata. Can also be set in the web UI. |
 | `--artwork-prefer` | `steamgriddb` | When both exist, which artwork wins: `steamgriddb` or `provider` (Steam CDN). The other one fills the gaps. (`portrait_clean` only comes from SteamGridDB or a local file.) |
-| `--language` | `en` | Default language of game descriptions, and the language of categories and tags. Clients pick another description language with `?lang=` or `Accept-Language`. |
+| `--language` | `en` | Default language of game descriptions, download hints and prompts, and the language of categories and tags. Clients pick another language with `?lang=` or `Accept-Language` (see [Languages](#languages)). |
 | `--web` | `true` | Serve the web UI on the same address. |
 | `--web-password` / `--web-password-file` | generated | Web UI password (at least 8 characters). Without it, a random one is generated on the first start and logged once; it is then kept hashed in `web.json`. |
 | `--hide-console` | `false` | Windows: close the console window (the logon task uses it). |
@@ -420,7 +420,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `POST\|DELETE /v1/games/{provider}/{id}/hidden` | token | Hides or shows a game, same answer and event. Hidden games stay in `/v1/games` with `"hidden": true`; filter them out with `hidden=false`. |
 | `GET /v1/activity` | token | `{"sessions": [...]}`: the play history, most recent first (sessions started with `sunlight launch` that lasted at least 30 s). Query: `provider=`, `id=` (with `provider`), `limit=` (default 50, at most the 200 kept). |
 | `GET /v1/sessions` | token | `{"sessions": [...], "pending": {...}}`: games started by `sunlight launch` and the queued launch. A session has `ready` (the game is on screen, see [Game ready](#game-ready)), with `ready_at` and `ready_reason` once true. |
-| `GET /v1/downloads` | token | `{"downloads": [...]}`: requested, queued, downloading, paused, uninstalling. A download the store client makes for another game (a Steam runtime installed before the game) has `"dependency": true` and `"dependency_of": "<game id>"` when known: show it under that game, or hide it. |
+| `GET /v1/downloads` | token | `{"downloads": [...]}`: requested, queued, downloading, paused, uninstalling. A download the store client makes for another game (a Steam runtime installed before the game) has `"dependency": true` and `"dependency_of": "<game id>"` when known: show it under that game, or hide it. A `hint` (with its `hint_code`) explains a download that waits, in the client's language (see [Languages](#languages)). |
 | `GET /v1/events` | token | Server-Sent Events, see below. |
 | `GET /v1/games/{provider}/{id}/artwork/{kind}` | token | Local artwork of a custom game (`portrait`, `portrait_clean`, `hero`, `logo`, `header`, `icon`); games carry this URL instead of the file path. |
 | `GET /v1/libraries` | token | Install locations and disk space, lighter than `/v1/system`: `{"libraries": [...], "disks": [...], "total_bytes", "free_bytes", "used_bytes"}`. A library has `provider`, `path`, `label`, `total_bytes` and `free_bytes` (of its disk), `used_bytes` (its installed games), `disk_id`, `games`, `error`. `disks` lists each disk once, `{"id", "total_bytes", "free_bytes", "used_bytes", "libraries": [paths]}`, and the totals add the disks up. |
@@ -449,6 +449,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `prompts` | `GET /v1/prompts`, `GET /v1/prompts/{id}`, `POST .../answer` and `.../cancel`, events `prompt.created` and `prompt.closed`, `prompts` in the SSE snapshot, `prompt_id` on downloads. See [Prompts](#prompts). |
 | `game_ready` | Event `game.ready`, `ready`, `ready_at` and `ready_reason` on sessions, `--ready-timeout`. See [Game ready](#game-ready). |
 | `game_ready_probes` | Ready probes (`fullscreen`, `window`, `image`, `log`, `command`) set per provider and per game, `/v1/manage/games/{provider}/{id}/ready` and the reference image endpoints, reasons `image`, `log` and `command`, `detection` on sessions and `game.ready`, and `timeout` meaning that detection gave up (offer to show the stream, do not reveal it). See [Game ready](#game-ready). |
+| `localized_texts` | Download hints (`install.attention` included) and prompt texts in the client's language: `?lang=`, then `Accept-Language`, then `--language`, on every endpoint and on the event stream; `hint_code` on downloads. See [Languages](#languages). |
 | `cancel` | `POST .../cancel`, `.../pause`, `.../resume`, `.../update`, install `{"library"}`, capabilities `cancel`, `pause`, `update`, `install_library`, event `install.cancelled`. |
 
 ```json
@@ -609,7 +610,7 @@ A provider can ask the user a question in the middle of an operation, today the 
 - `kind`: `choice` (pick one option) or `confirm` (options `ok` and `cancel`; answering `cancel` is an answer, unlike `POST .../cancel`).
 - `state`: `open`, `answered` (with `answer`, the option id), `cancelled`, `expired`.
 - Options: `label`, optional `detail`, `recommended` (focus it or list it first), `disabled` with `disabled_reason` (grey it out; answering it gives `400 invalid_option`).
-- Titles and labels are in the server `--language`. `game_id` and `game_name` are set when the question is about a game: show it on that game's page and download card too (the download has the same `prompt_id`).
+- Titles, messages, option labels and details are in the client's language (see [Languages](#languages)); with MCP, in the server `--language`. `game_id` and `game_name` are set when the question is about a game: show it on that game's page and download card too (the download has the same `prompt_id`).
 
 ## Web UI
 
@@ -620,6 +621,20 @@ Open `https://<pc>:47900/` from the LAN (the same network filter as the API appl
 - **Launch** queues the game and waits for a Sunshine stream of the `Sunlight` app, as Moonshine's launch does: start the stream from a Moonlight / Moonshine client.
 
 Security: the password is stored as PBKDF2-SHA256 (600,000 iterations). A login sets a random session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`) that expires after 7 days without use; requests that change something must also send the session's CSRF token in `X-Sunlight-CSRF`. Five wrong passwords within 10 minutes lock the login for 10 minutes. Pages are served with a strict Content Security Policy (no inline script, no third-party script) and `frame-ancestors 'none'`. The UI is plain HTML, CSS and JavaScript embedded in the binary, with no build step.
+
+## Languages
+
+The texts Sunlight writes for people are sent in the client's language: download hints (also in `install.attention` and the other download events), prompt titles, messages, option labels, details and disabled reasons. Each request picks a language the same way game details do: `?lang=fr`, else the first supported language of `Accept-Language` (in its order, `q=0` left out), else `--language`, else English. The event stream picks it once, from the `GET /v1/events` request, for its snapshot and every event. Supported: `en` and `fr` (`fr-FR`, `fr_CA`... count as `fr`); others fall back as above.
+
+Machine-readable fields do not change with the language: states, ids, `prompt_id`, option `id`s, and `hint_code`, the message key of a hint (`steam.restart_waiting`, `steam.remove_waiting`, `steam.attention_dialog`, `steam.stub_attention`, `steam.restarting`, `steam.removing`, `steam.dependency_first`), for clients that want their own wording. Library labels and paths in prompts, game names and texts written by custom provider definitions are shown as they are. MCP tools use `--language`; the logs stay in English.
+
+Example, `Accept-Language: fr-FR` while a Moonlight stream runs:
+
+```json
+{"provider": "steam", "id": "1903340", "name": "Clair Obscur: Expedition 33", "state": "uninstalling",
+ "hint": "Steam redémarrera pour supprimer le jeu, sans fenêtre de confirmation, dès qu'aucun jeu ni stream ne sera en cours (un client Moonlight est en stream sur Sunshine).",
+ "hint_code": "steam.remove_waiting", ...}
+```
 
 ## How installs work, and the open questions
 

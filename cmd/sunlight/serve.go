@@ -442,6 +442,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	}
 
 	srv := &api.Server{
+		Language:     cfg.Language,
 		Ready:        readyStore,
 		ReadyTimeout: cfg.ReadyTimeout,
 		Providers:    registry,

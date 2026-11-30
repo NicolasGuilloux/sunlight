@@ -25,6 +25,7 @@ type fakeStore struct {
 	games     map[string]provider.Game
 	installed []string
 	broker    *events.Broker
+	downloads []provider.Download // Downloads, when set
 }
 
 func (f *fakeStore) ID() string   { return "steam" }
@@ -101,6 +102,9 @@ func (f *fakeStore) Uninstall(_ context.Context, id string) error {
 	return nil
 }
 func (f *fakeStore) Downloads() []provider.Download {
+	if f.downloads != nil {
+		return f.downloads
+	}
 	return []provider.Download{{Provider: "steam", ID: "1145360", Name: "Hades", State: provider.StateDownloading}}
 }
 func (f *fakeStore) Libraries(context.Context) ([]provider.Library, error) {

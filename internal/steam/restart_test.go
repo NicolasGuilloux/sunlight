@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 )
 
@@ -23,7 +24,7 @@ func TestRestartWaitsWhileBusy(t *testing.T) {
 	e.s.tracker.RequestTTL = 30 * time.Millisecond
 	var busy atomic.Value
 	busy.Store("a stream is running")
-	e.s.SetBusy(func() string { return busy.Load().(string) })
+	e.s.SetBusy(func() i18n.Text { return i18n.Raw(busy.Load().(string)) })
 	if _, err := e.s.InstallTo(context.Background(), "620", e.in.Root); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +219,7 @@ func TestStubAttentionWaitsForTheClient(t *testing.T) {
 	e.noEvent(t, events.InstallAttention)
 	clock.Add(int64(90 * time.Second))
 	e.s.tracker.Scan()
-	if d := e.event(t, events.InstallAttention).Data.(provider.Download); d.Hint != hintStubAttention {
+	if d := e.event(t, events.InstallAttention).Data.(provider.Download); d.HintCode != i18n.SteamStubAttention || d.Hint != "Steam has not picked up the install yet." {
 		t.Errorf("attention %+v", d)
 	}
 }

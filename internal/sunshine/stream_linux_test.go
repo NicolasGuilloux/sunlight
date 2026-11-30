@@ -23,12 +23,12 @@ func TestPlatformSocketsLinux(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "udp"), []byte(head+
 		"  10: 00000000:14E9 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 5353 2 0000000000000000 0\n"), 0o644)
 	w := StreamWatch{ConfigDir: dir}
-	if busy, why := w.Streaming(); busy {
+	if busy, why := streamingEN(w); busy {
 		t.Fatalf("idle: %s", why)
 	}
 	os.WriteFile(filepath.Join(dir, "udp6"), []byte(head+
 		"  20: 00000000000000000000000000000000:BB7E 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 91900001 2 0000000000000000 0\n"), 0o644) // 47998
-	if busy, _ := w.Streaming(); !busy {
+	if busy, _ := streamingEN(w); !busy {
 		t.Fatal("video socket on udp6 not seen")
 	}
 	tab, err := platformSockets()

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"fmt"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/sunshine"
@@ -12,21 +12,21 @@ import (
 // a launch waits for Sunshine, and while any Moonlight client streams from
 // Sunshine (also streams Sunlight did not start). stream is nil without
 // Sunshine.
-func steamBusy(m *session.Manager, stream *sunshine.StreamWatch) func() string {
-	return func() string {
+func steamBusy(m *session.Manager, stream *sunshine.StreamWatch) func() i18n.Text {
+	return func() i18n.Text {
 		for _, s := range m.Sessions() {
 			if s.EndedAt == nil {
-				return fmt.Sprintf("%s is running", s.Name)
+				return i18n.New(i18n.BusyGameRunning, s.Name)
 			}
 		}
 		if p, ok := m.PendingLaunch(); ok {
-			return fmt.Sprintf("%s is about to start", p.Name)
+			return i18n.New(i18n.BusyGameStarting, p.Name)
 		}
 		if stream != nil {
 			if busy, why := stream.Streaming(); busy {
 				return why
 			}
 		}
-		return ""
+		return i18n.Text{}
 	}
 }

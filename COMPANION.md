@@ -260,3 +260,11 @@ Nicolas: "Le prompt de désinstallation de Steam n'a pas été catch par l'appli
 - **Mode.** `--steam-uninstall auto|dialog|restart`; `auto` is `restart` when `--steam-library-install manifest` already accepts client restarts and no `--steam-restart-cmd` is set (a custom restart command gives no point where the client is known to be down), else `dialog`. Mewenn runs `restart`.
 - **Kept.** `compatdata` (Proton saves), and the install folder when another app shares it. Folders are moved to a trash folder in the library and deleted in the background, so the client restart is not slowed down by a large delete.
 - **Clients.** The flow keeps its events (`uninstall.requested`, `uninstall.finished`, `install.cancelled`), so no client change is needed for it. The iOS app must still show `install.attention` and a download `hint` for the `uninstalling` state, not only for installs: Steam's dialog stays possible in `dialog` mode and on other servers.
+
+## Hints and prompts in the client's language (2026-11-30)
+
+Both apps show the server's download hints, `install.attention` texts and prompt texts in French UIs, but the server wrote them in English (only the library prompt followed `--language`, for every client).
+
+- **Texts, not strings.** Downloads and prompts carry an `i18n.Text`: a message key and its arguments, nested texts included (the reason a Steam restart waits sits inside the hint), sizes as `Bytes` (Go/Mo and the decimal comma in French). They are rendered at the edge, per request: `?lang=`, then `Accept-Language` (first supported entry), then `--language`, the same order as game details, so one server answers a French iPhone and an English Mac at once. The event stream renders each event with the language of its `GET /v1/events` request.
+- **Additive.** `hint` stays a string (now localized), `hint_code` is new (the message key, stable for clients that prefer their own wording), feature `localized_texts`. Nothing machine-readable moved. One catalog (`internal/i18n/messages.go`), English and French, with a test that every message has both and the same format verbs.
+- **Left as they are.** Error messages of the API (clients map the `code`), library labels and paths, game names, custom provider texts, logs.

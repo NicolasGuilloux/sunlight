@@ -442,6 +442,10 @@ func TestRecommendedIsSteamDefault(t *testing.T) {
 	if p.Title != "Where to install Portal 2?" || p.Options[0].Detail != "500 GB free" || p.Options[1].DisabledReason != "Not enough space: 13 GB needed" {
 		t.Errorf("english %+v", p)
 	}
+	// The same prompt for a French client.
+	if fr := p.Localized("fr-FR"); fr.Title != "Où installer Portal 2 ?" || fr.Options[0].Detail != "500 Go libres" || fr.Options[1].DisabledReason != "Espace insuffisant : 13 Go nécessaires" {
+		t.Errorf("french %+v", fr)
+	}
 }
 
 func TestStubExpires(t *testing.T) {
@@ -507,14 +511,6 @@ func TestInstallSizeAndFormat(t *testing.T) {
 	noLinux := AppInfo{Depots: []Depot{{OSList: []string{"windows"}, Size: 9}}}
 	if noLinux.InstallSize("linux") != 9 { // Proton
 		t.Errorf("proton size %d", noLinux.InstallSize("linux"))
-	}
-	for n, want := range map[int64]string{512: "512 o", 1536: "1,5 Ko", 412 * gib: "412 Go", 3 * gib / 2: "1,5 Go", 2 * 1024 * gib: "2 To"} {
-		if got := formatBytes(n, true); got != want {
-			t.Errorf("formatBytes(%d) = %q, want %q", n, got, want)
-		}
-	}
-	if got := formatBytes(412*gib, false); got != "412 GB" {
-		t.Errorf("english %q", got)
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/custom"
 	"github.com/NicolasGuilloux/sunlight/internal/display"
 	"github.com/NicolasGuilloux/sunlight/internal/events"
+	"github.com/NicolasGuilloux/sunlight/internal/i18n"
 	"github.com/NicolasGuilloux/sunlight/internal/marks"
 	"github.com/NicolasGuilloux/sunlight/internal/metadata"
 	"github.com/NicolasGuilloux/sunlight/internal/overrides"
@@ -91,6 +92,9 @@ type Server struct {
 	// device, without a token (optional).
 	Sunshine *sunshine.Devices
 	Events   *events.Broker
+	// Language is the default language of hints and prompts (--language),
+	// for clients that ask for none.
+	Language string
 	Log      *slog.Logger
 	Info     Info
 	// AdminToken guards /v1/admin (also restricted to loopback).
@@ -591,6 +595,7 @@ var Features = []string{
 	"shortcuts",         // built-in "system" provider (desktop, steam-bigpicture), game.kind, GET /v1/shortcuts, /v1/games kind filter
 	"game_ready",        // event game.ready {session..., reason}, sessions ready, ready_at, ready_reason
 	"game_ready_probes", // ready probes (fullscreen, window, image, log, command), reasons, detection, /v1/manage/games/{provider}/{id}/ready
+	"localized_texts",   // download hints and prompts in the client's language (lang=, Accept-Language), hint_code
 	"steamgriddb_id",    // game.steamgriddb_id: the SteamGridDB game the artwork comes from (also igdb_id, chosen from the web UI)
 }
 
@@ -933,6 +938,13 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"categories": cats, "tags": tags})
 }
 
+// textLanguage picks the language of the texts the server writes for
+// people (download hints, prompts): ?lang=, then Accept-Language, then
+// the server's --language (Server.Language), among the supported ones.
+func (s *Server) textLanguage(r *http.Request) string {
+	return i18n.Negotiate(r.URL.Query().Get("lang"), r.Header.Get("Accept-Language"), s.Language)
+}
+
 // language picks the metadata language: ?lang=, then Accept-Language.
 func language(r *http.Request) string {
 	if l := r.URL.Query().Get("lang"); l != "" {
@@ -998,7 +1010,7 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		s.providerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, d)
+	writeJSON(w, http.StatusAccepted, d.Localized(s.textLanguage(r)))
 }
 
 func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
@@ -1030,7 +1042,7 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		s.providerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, d)
+	writeJSON(w, http.StatusAccepted, d.Localized(s.textLanguage(r)))
 }
 
 func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
@@ -1055,7 +1067,7 @@ func (s *Server) downloadAction(w http.ResponseWriter, r *http.Request, what str
 		s.providerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, d)
+	writeJSON(w, http.StatusAccepted, d.Localized(s.textLanguage(r)))
 }
 
 func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -1071,7 +1083,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		s.providerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, d)
+	writeJSON(w, http.StatusAccepted, d.Localized(s.textLanguage(r)))
 }
 
 // handleLaunch queues the game for the generic Sunshine app: the client then
@@ -1171,7 +1183,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"downloads": s.Providers.Downloads()})
+	writeJSON(w, http.StatusOK, map[string]any{"downloads": provider.LocalizedDownloads(s.Providers.Downloads(), s.textLanguage(r))})
 }
 
 func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
@@ -1255,12 +1267,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, "retry: 3000\n\n")
-	snap := map[string]any{"downloads": s.Providers.Downloads(), "sessions": []session.Session{}}
+	lang := s.textLanguage(r)
+	snap := map[string]any{"downloads": provider.LocalizedDownloads(s.Providers.Downloads(), lang), "sessions": []session.Session{}}
 	if s.Sessions != nil {
 		snap["sessions"] = s.Sessions.Sessions()
 	}
 	if s.Prompts != nil {
-		snap["prompts"] = s.Prompts.List()
+		snap["prompts"] = prompt.LocalizedList(s.Prompts.List(), lang)
 	}
 	writeSSE(w, events.Event{Type: "snapshot", Time: time.Now().UTC(), Data: snap})
 	flusher.Flush()
@@ -1277,13 +1290,27 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			writeSSE(w, ev)
+			writeSSE(w, localizeEvent(ev, lang))
 			flusher.Flush()
 		case <-tick.C:
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		}
 	}
+}
+
+// localizeEvent renders the texts of an event (download hints, prompts) in
+// the subscriber's language.
+func localizeEvent(ev events.Event, lang string) events.Event {
+	switch d := ev.Data.(type) {
+	case provider.Download:
+		ev.Data = d.Localized(lang)
+	case prompt.Created:
+		ev.Data = prompt.Created{Prompt: d.Prompt.Localized(lang)}
+	case prompt.Prompt:
+		ev.Data = d.Localized(lang)
+	}
+	return ev
 }
 
 func writeSSE(w http.ResponseWriter, ev events.Event) {
