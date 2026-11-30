@@ -13,6 +13,23 @@ import (
 // Sunshine (also streams Sunlight did not start). stream is nil without
 // Sunshine.
 func steamBusy(m *session.Manager, stream *sunshine.StreamWatch) func() i18n.Text {
+	sessions := sunlightBusy(m)
+	return func() i18n.Text {
+		if why := sessions(); !why.IsZero() {
+			return why
+		}
+		if stream != nil {
+			if busy, why := stream.Streaming(); busy {
+				return why
+			}
+		}
+		return i18n.Text{}
+	}
+}
+
+// sunlightBusy reports a game session Sunlight runs or a launch waiting for
+// Sunshine (also a reason not to restart Sunshine).
+func sunlightBusy(m *session.Manager) func() i18n.Text {
 	return func() i18n.Text {
 		for _, s := range m.Sessions() {
 			if s.EndedAt == nil {
@@ -21,11 +38,6 @@ func steamBusy(m *session.Manager, stream *sunshine.StreamWatch) func() i18n.Tex
 		}
 		if p, ok := m.PendingLaunch(); ok {
 			return i18n.New(i18n.BusyGameStarting, p.Name)
-		}
-		if stream != nil {
-			if busy, why := stream.Streaming(); busy {
-				return why
-			}
 		}
 		return i18n.Text{}
 	}

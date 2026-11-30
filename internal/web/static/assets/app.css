@@ -233,6 +233,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; m
 .chip.static { cursor: default; }
 .chip.static:hover { color: var(--text-2); border-color: var(--line); background: var(--surface); }
 .chip.more { border-style: dashed; color: var(--muted); }
+.chip.static.warn { border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
+.chip.static.error { border-color: color-mix(in srgb, var(--danger) 45%, transparent); color: var(--danger); background: var(--danger-soft); }
 .chip.ok, .chip.static.ok { border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); background: var(--ok-soft); }
 .chip.accent { border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); background: var(--accent-soft); }
 .chips-label { font-size: .7rem; color: var(--muted); text-transform: uppercase; letter-spacing: .09em; font-weight: 650; margin: 0 0 7px; }

@@ -53,6 +53,7 @@ const icons = {
   stop: ["r:5,5,14,14,2.5"],
   plus: ["M5 12h14", "M12 5v14"],
   refresh: ["M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8", "M21 3v5h-5", "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16", "M8 16H3v5"],
+  monitor: ["M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M8 21h8", "M12 17v4"],
   download: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "m7 10 5 5 5-5", "M12 15V3"],
   trash: ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"],
   edit: ["M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"],
@@ -323,7 +324,7 @@ function scheduleRefresh(kinds, delay = 600) {
 
 function connectEvents() {
   if (state.events) state.events.close();
-  const es = new EventSource("/v1/events");
+  const es = new EventSource("/v1/events?lang=en"); // the UI is in English
   state.events = es;
   es.addEventListener("snapshot", (e) => {
     const d = JSON.parse(e.data).data || {};
@@ -364,6 +365,8 @@ function connectEvents() {
     toast(s.end_reason === "failed" ? `${s.name} failed: ${s.error}` : `${s.name} ended`, s.end_reason === "failed" ? "error" : "");
   });
   on("game.launch_requested", (p) => toast(`${p.name} is waiting for Sunshine`));
+  on("sunshine.status", () => scheduleRefresh(["system"], 300));
+  on("sunshine.restarted", (r) => { toast(r.ok ? "Sunshine restarted" : `Sunshine restart failed: ${r.error}`, r.ok ? "ok" : "error"); scheduleRefresh(["system"], 300); });
   es.onopen = () => setLive("on");
   es.onerror = () => {
     setLive(es.readyState === EventSource.CLOSED ? "off" : "wait");
@@ -1865,6 +1868,10 @@ async function viewDevices() {
 
 async function viewSystem() {
   const [sys, info] = await Promise.all([api("GET", "/v1/system"), api("GET", "/v1/info")]);
+  let sun = null;
+  if ((info.features || []).includes("sunshine_restart")) {
+    try { sun = await api("GET", "/v1/sunshine?lang=en"); } catch { /* shown as unknown */ }
+  }
   const libs = sys.libraries.map((l) => {
     const used = l.total_bytes ? 100 * (1 - l.free_bytes / l.total_bytes) : 0;
     return h("div", { class: "panel stack" },
@@ -1893,8 +1900,29 @@ async function viewSystem() {
         stat("Platform", sys.platform), stat("Host", sys.hostname), stat("Uptime", duration(sys.uptime_seconds))),
       h("dl", { class: "kv small" }, h("dt", {}, "Server id"), h("dd", { class: "mono" }, sys.id),
         info.fingerprint ? [h("dt", {}, "Certificate"), h("dd", { class: "mono" }, info.fingerprint)] : null)),
+    sun ? sunshinePanel(sun) : null,
     h("h2", {}, "Providers", h("span", { class: "n" }, state.providers.length)), h("div", { class: "grid-2" }, providers),
     h("h2", {}, "Libraries", h("span", { class: "n" }, libs.length)), libs.length ? h("div", { class: "grid-2" }, libs) : empty("disk", "No library."));
+}
+
+// sunshinePanel shows whether Sunshine works, with a Restart button (never
+// while it streams or runs an app: the server refuses then).
+function sunshinePanel(sun) {
+  const labels = { ok: "Running", unhealthy: "Stuck", down: "Not answering", restarting: "Restarting" };
+  const cls = sun.state === "ok" ? "chip static ok" : sun.state === "restarting" ? "chip static warn" : "chip static error";
+  const restart = h("button", { class: sun.state === "ok" ? "btn" : "btn primary", disabled: !sun.can_restart, title: sun.can_restart ? "Restart Sunshine" : sun.busy_reason || "",
+    onclick: async (e) => {
+      if (sun.state === "ok" && !window.confirm("Sunshine works. Restart it anyway?")) return;
+      await act(e.currentTarget, () => api("POST", "/v1/sunshine/restart?lang=en"), "Restarting Sunshine…");
+      scheduleRefresh(["system"], 300);
+    } }, icon("refresh"), "Restart Sunshine");
+  return h("div", { class: "panel stack" },
+    h("div", { class: "row spread" },
+      h("div", { class: "card-title" }, h("span", { class: "provider-icon" }, icon("monitor")),
+        h("div", {}, h("h3", {}, "Sunshine"), h("div", { class: "muted small" }, sun.reason))),
+      h("div", { class: "row" }, h("span", { class: cls }, labels[sun.state] || sun.state), restart)),
+    !sun.can_restart && sun.busy_reason ? h("div", { class: "muted small" }, `Restart unavailable: ${sun.busy_reason}`) : null,
+    sun.last_error_at ? h("div", { class: "muted small" }, `Last internal error: ${new Date(sun.last_error_at).toLocaleString()}`) : null);
 }
 
 // ---------------------------------------------------------------------------

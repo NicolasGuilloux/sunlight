@@ -91,7 +91,10 @@ type Server struct {
 	// whose TLS client certificate is one of them is authenticated as that
 	// device, without a token (optional).
 	Sunshine *sunshine.Devices
-	Events   *events.Broker
+	// SunshineHealth reports whether Sunshine works and restarts it
+	// (optional: GET /v1/sunshine and the restart answer 501 without it).
+	SunshineHealth *sunshine.Health
+	Events         *events.Broker
 	// Language is the default language of hints and prompts (--language),
 	// for clients that ask for none.
 	Language string
@@ -231,6 +234,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/events", s.authed(s.handleEvents))
 	mux.Handle("GET /v1/system", s.authed(s.handleSystem))
 	mux.Handle("GET /v1/libraries", s.authed(s.handleLibraries))
+	mux.Handle("GET /v1/sunshine", s.authed(s.handleSunshine))
+	mux.Handle("POST /v1/sunshine/restart", s.authed(s.handleSunshineRestart))
 	mux.Handle("GET /v1/prompts", s.authed(s.handlePrompts))
 	mux.Handle("GET /v1/prompts/{id}", s.authed(s.handlePrompt))
 	mux.Handle("POST /v1/prompts/{id}/answer", s.authed(s.handlePromptAnswer))
@@ -637,6 +642,9 @@ func (s *Server) features() []string {
 	}
 	if s.Prompts != nil {
 		out = append(out, FeaturePrompts)
+	}
+	if s.SunshineHealth != nil {
+		out = append(out, FeatureSunshineRestart)
 	}
 	return out
 }
@@ -1308,6 +1316,8 @@ func localizeEvent(ev events.Event, lang string) events.Event {
 	case prompt.Created:
 		ev.Data = prompt.Created{Prompt: d.Prompt.Localized(lang)}
 	case prompt.Prompt:
+		ev.Data = d.Localized(lang)
+	case sunshine.Status:
 		ev.Data = d.Localized(lang)
 	}
 	return ev

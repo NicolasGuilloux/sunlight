@@ -12,13 +12,23 @@ const (
 	SteamDependencyFirst = "steam.dependency_first" // dependency name
 
 	// Why a Steam client restart waits (argument of the hints above).
-	BusyGameRunning    = "busy.game_running"    // game name
-	BusyGameStarting   = "busy.game_starting"   // game name
-	BusySteamApp       = "busy.steam_app"       // appid
-	BusyStreaming      = "busy.streaming"       //
-	BusyStreamStarting = "busy.stream_starting" //
-	BusyStreamingLog   = "busy.streaming_log"   //
-	BusyStreamUnknown  = "busy.stream_unknown"  // technical error
+	BusyGameRunning        = "busy.game_running"         // game name
+	BusyGameStarting       = "busy.game_starting"        // game name
+	BusySteamApp           = "busy.steam_app"            // appid
+	BusyStreaming          = "busy.streaming"            //
+	BusyStreamStarting     = "busy.stream_starting"      //
+	BusyStreamingLog       = "busy.streaming_log"        //
+	BusyStreamUnknown      = "busy.stream_unknown"       // technical error
+	BusySunshineApp        = "busy.sunshine_app"         // app command
+	BusySunshineAppUnknown = "busy.sunshine_app_unknown" // technical error
+
+	// Sunshine status (GET /v1/sunshine).
+	SunshineOK            = "sunshine.ok"
+	SunshineInternalError = "sunshine.internal_error" // clock time
+	SunshineBadAnswer     = "sunshine.bad_answer"
+	SunshineDown          = "sunshine.down" // port
+	SunshineRestarting    = "sunshine.restarting"
+	SunshineNotSupported  = "sunshine.not_supported"
 
 	// Steam "where to install" prompt.
 	SteamPromptWhere   = "steam.prompt.where"    // game name
@@ -89,6 +99,40 @@ var catalog = map[string]map[string]string{
 	BusyStreamUnknown: {
 		English: "cannot tell whether Sunshine is streaming (%s, log unreadable)",
 		French:  "impossible de savoir si Sunshine est en stream (%s, journal illisible)",
+	},
+
+	BusySunshineApp: {
+		English: "Sunshine runs an app (%s)",
+		French:  "Sunshine exécute une application (%s)",
+	},
+	BusySunshineAppUnknown: {
+		English: "cannot tell whether Sunshine runs an app (%s)",
+		French:  "impossible de savoir si Sunshine exécute une application (%s)",
+	},
+
+	SunshineOK: {
+		English: "Sunshine is running.",
+		French:  "Sunshine fonctionne.",
+	},
+	SunshineInternalError: {
+		English: "Sunshine is stuck on an internal error (since %s): launching a game fails until it restarts.",
+		French:  "Sunshine est bloqué sur une erreur interne (depuis %s) : le lancement d'un jeu échoue tant qu'il n'a pas redémarré.",
+	},
+	SunshineBadAnswer: {
+		English: "Sunshine answers, but not with a valid response: it may need a restart.",
+		French:  "Sunshine répond, mais pas avec une réponse valide : il faut peut-être le redémarrer.",
+	},
+	SunshineDown: {
+		English: "Sunshine does not answer (port %d).",
+		French:  "Sunshine ne répond pas (port %d).",
+	},
+	SunshineRestarting: {
+		English: "Sunshine is restarting.",
+		French:  "Sunshine redémarre.",
+	},
+	SunshineNotSupported: {
+		English: "Sunlight cannot restart Sunshine on this PC (see --sunshine-restart-cmd).",
+		French:  "Sunlight ne sait pas redémarrer Sunshine sur ce PC (voir --sunshine-restart-cmd).",
 	},
 
 	SteamPromptWhere: {

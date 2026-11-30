@@ -32,6 +32,8 @@ const (
 	ActivityUpdated    = "activity.updated"      // data: activity.Change (a finished session was added to the play history)
 	PromptCreated      = "prompt.created"        // data: prompt.Created {prompt} (a provider asks the user a question)
 	PromptClosed       = "prompt.closed"         // data: prompt.Closed {id, state, answer?}
+	SunshineStatus     = "sunshine.status"       // data: sunshine.Status {state, reason, reason_code, can_restart, ...} (on every change)
+	SunshineRestarted  = "sunshine.restarted"    // data: sunshine.Restarted {ok, error?} (a restart asked through the API ended)
 )
 
 // GameRef identifies a game in event payloads.

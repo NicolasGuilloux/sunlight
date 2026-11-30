@@ -150,6 +150,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--allow-any` | `false` | Disable the network filter. |
 | `--mdns` | `true` | Advertise `_moonshine._tcp`. |
 | `--sunshine-state` | auto | `sunshine_state.json`: Sunshine's unique id (published) and the devices paired with Sunshine. Default: `file_state` from Sunshine's config directory. |
+| `--sunshine-restart-cmd` | auto | Shell command that restarts Sunshine for `POST /v1/sunshine/restart` (see [Restarting Sunshine](#restarting-sunshine)). Default on Linux: `systemctl restart steam-headless-sunshine` when that unit exists, else `systemctl --user restart sunshine` when that one does; on Windows the `SunshineService` service, when the account running Sunlight may stop and start it. `none` disables restarts. |
 | `--sunshine-config` | auto | Sunshine's `sunshine.conf` or config directory. Default: the first of `$XDG_CONFIG_HOME/sunshine`, `~/.config/sunshine`, the Flatpak one, the `.config/sunshine` next to the Steam root (steam-headless), `/home/default/.config/sunshine`; on Windows `%ProgramFiles%\Sunshine\config`. |
 | `--tls-from-sunshine` | `auto` | Serve Sunshine's certificate (see [Sunshine pairing](#sunshine-pairing)): `auto` when readable, Sunlight's own otherwise; `on` fails at start if it cannot be read; `off` always serves Sunlight's own. |
 | `--export-binary` | | Copy the executable to this path at startup. |
@@ -344,7 +345,7 @@ Saving the definition keeps only what you set; every field you leave out keeps i
 
 ## AI assistants (MCP)
 
-Sunlight is an [MCP](https://modelcontextprotocol.io/) server. An assistant can check the status, list, start and stop games, install them, add games by hand, write, preview and save custom providers, browse folders for ROMs, and read the logs. Tools: `get_status`, `list_games`, `get_game`, `launch_game`, `stop_game`, `list_sessions`, `install_game`, `uninstall_game`, `cancel_install`, `list_providers`, `get_provider`, `provider_format` (the full definition reference, with examples), `preview_provider`, `save_provider`, `delete_provider`, `save_game`, `delete_game`, `list_files`, `read_logs`, `get_settings`, `set_service_keys` (SteamGridDB and IGDB keys the user gives), `list_prompts` and `answer_prompt` (answer or cancel a [prompt](#prompts)).
+Sunlight is an [MCP](https://modelcontextprotocol.io/) server. An assistant can check the status, list, start and stop games, install them, add games by hand, write, preview and save custom providers, browse folders for ROMs, and read the logs. Tools: `get_status`, `list_games`, `get_game`, `launch_game`, `stop_game`, `list_sessions`, `install_game`, `uninstall_game`, `cancel_install`, `list_providers`, `get_provider`, `provider_format` (the full definition reference, with examples), `preview_provider`, `save_provider`, `delete_provider`, `save_game`, `delete_game`, `list_files`, `read_logs`, `get_settings`, `set_service_keys` (SteamGridDB and IGDB keys the user gives), `list_prompts` and `answer_prompt` (answer or cancel a [prompt](#prompts)), `restart_sunshine` (`get_status` shows Sunshine's state under `sunshine`).
 
 - **On the PC, or over SSH** (no token: it uses the local admin API through `admin.json`):
   ```sh
@@ -423,6 +424,8 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `GET /v1/downloads` | token | `{"downloads": [...]}`: requested, queued, downloading, paused, uninstalling. A download the store client makes for another game (a Steam runtime installed before the game) has `"dependency": true` and `"dependency_of": "<game id>"` when known: show it under that game, or hide it. A `hint` (with its `hint_code`) explains a download that waits, in the client's language (see [Languages](#languages)). |
 | `GET /v1/events` | token | Server-Sent Events, see below. |
 | `GET /v1/games/{provider}/{id}/artwork/{kind}` | token | Local artwork of a custom game (`portrait`, `portrait_clean`, `hero`, `logo`, `header`, `icon`); games carry this URL instead of the file path. |
+| `GET /v1/sunshine` | token | Whether Sunshine works and can be restarted now, see [Restarting Sunshine](#restarting-sunshine). `501 not_supported` when Sunshine was not found. |
+| `POST /v1/sunshine/restart` | token | `202 {"state": "restarting"}`, then `sunshine.status` and `sunshine.restarted`. `409 sunshine_busy` (localized `message`, and `busy_code`) while a client streams, a stream starts, Sunshine runs an app or a game session runs; `409 sunshine_restarting` during a restart; `501 not_supported` without a restart method. |
 | `GET /v1/libraries` | token | Install locations and disk space, lighter than `/v1/system`: `{"libraries": [...], "disks": [...], "total_bytes", "free_bytes", "used_bytes"}`. A library has `provider`, `path`, `label`, `total_bytes` and `free_bytes` (of its disk), `used_bytes` (its installed games), `disk_id`, `games`, `error`. `disks` lists each disk once, `{"id", "total_bytes", "free_bytes", "used_bytes", "libraries": [paths]}`, and the totals add the disks up. |
 | `GET /v1/prompts` | token | `{"prompts": [...]}`: the open [prompts](#prompts), oldest first. |
 | `GET /v1/prompts/{id}` | token | One prompt, open or closed within the last hour. `404 prompt_not_found`. |
@@ -446,6 +449,7 @@ Base URL `https://<pc>:47900`, JSON everywhere. Errors look like `{"error": {"co
 | `sunshine_pairing` | Present only while Sunshine's certificate is served and its paired clients can be read: client-certificate authentication, `GET /v1/me`, `tls_source`, `409 sunshine_paired` on `DELETE /v1/pair`. See [Sunshine pairing](#sunshine-pairing). |
 | `marks` | `favorite` and `hidden` on games, `POST\|DELETE .../favorite` and `.../hidden`, event `marks.updated`, `/v1/games` `favorite` and `hidden` filters. |
 | `shortcuts` | Built-in `system` provider with the `desktop` and `steam-bigpicture` shortcuts, `kind` on games, `GET /v1/shortcuts`, `/v1/games` `kind` filter. See [Shortcuts](#shortcuts). |
+| `sunshine_restart` | `GET /v1/sunshine`, `POST /v1/sunshine/restart`, events `sunshine.status` and `sunshine.restarted`. See [Restarting Sunshine](#restarting-sunshine). |
 | `prompts` | `GET /v1/prompts`, `GET /v1/prompts/{id}`, `POST .../answer` and `.../cancel`, events `prompt.created` and `prompt.closed`, `prompts` in the SSE snapshot, `prompt_id` on downloads. See [Prompts](#prompts). |
 | `game_ready` | Event `game.ready`, `ready`, `ready_at` and `ready_reason` on sessions, `--ready-timeout`. See [Game ready](#game-ready). |
 | `game_ready_probes` | Ready probes (`fullscreen`, `window`, `image`, `log`, `command`) set per provider and per game, `/v1/manage/games/{provider}/{id}/ready` and the reference image endpoints, reasons `image`, `log` and `command`, `detection` on sessions and `game.ready`, and `timeout` meaning that detection gave up (offer to show the stream, do not reveal it). See [Game ready](#game-ready). |
@@ -590,6 +594,8 @@ Events (`event:` line; `data:` is `{"id", "type", "time", "data"}`). Game refere
 | `marks.updated` | `{provider, id, name, favorite, hidden}`: a client marked or unmarked a favorite, or hid or showed a game. |
 | `prompt.created` | `{prompt}`: a provider asks a question (the whole prompt object under `prompt`). |
 | `prompt.closed` | `{id, state, answer}`: the prompt was answered (`answer` is the option id), cancelled or expired. Close its dialog; when another device answered, say so. |
+| `sunshine.status` | The Sunshine status (as `GET /v1/sunshine`: `state`, `reason`, `reason_code`, `can_restart`, ...) each time the state, the reason or the restart possibility changes (checked every 10 s, and at each `GET /v1/sunshine`). |
+| `sunshine.restarted` | `{ok, error}`: a restart asked through the API ended (`ok`: Sunshine answers again). |
 
 A `: ping` comment is sent every 15 s.
 
@@ -622,11 +628,46 @@ Open `https://<pc>:47900/` from the LAN (the same network filter as the API appl
 
 Security: the password is stored as PBKDF2-SHA256 (600,000 iterations). A login sets a random session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`) that expires after 7 days without use; requests that change something must also send the session's CSRF token in `X-Sunlight-CSRF`. Five wrong passwords within 10 minutes lock the login for 10 minutes. Pages are served with a strict Content Security Policy (no inline script, no third-party script) and `frame-ancestors 'none'`. The UI is plain HTML, CSS and JavaScript embedded in the binary, with no build step.
 
+## Restarting Sunshine
+
+Sunshine can get stuck while still answering: on Mewenn (2026-11-30, Sunshine 2026.906) every launch failed, Moonlight reported "Malformed XML", and Sunshine's log said `Error: Property tree is empty. Probably, control flow got interrupted by an unexpected C++ exception. This is a bug in Sunshine.` while `/serverinfo` still answered. Restarting Sunshine fixed it. Sunlight tells the clients, and restarts it when asked, so nobody needs the PC.
+
+`GET /v1/sunshine`:
+
+```json
+{"state": "unhealthy", "reason": "Sunshine est bloqué sur une erreur interne (depuis 15:50) : le lancement d'un jeu échoue tant qu'il n'a pas redémarré.",
+ "reason_code": "internal_error", "last_error_at": "2026-11-30T15:50:41.134+01:00", "can_restart": true}
+```
+
+- `state`: `ok`; `unhealthy` (it answers but is broken); `down` (its HTTP port, `port` in `sunshine.conf`, does not answer); `restarting` (Sunlight restarts it).
+- `reason_code`: `ok`, `internal_error`, `bad_answer`, `not_answering` or `restarting`, and `reason` the text in the client's language (see [Languages](#languages)).
+- How it is detected:
+  - `http://127.0.0.1:<port>/serverinfo` (Sunshine's unpaired view, no certificate): no answer is `down`, an answer that is not Sunshine's XML is `bad_answer`.
+  - The end of Sunshine's log (`log_path`): an internal error (`Property tree is empty`, `unexpected C++ exception`) in the last 15 minutes is `internal_error`, with `last_error_at`.
+  - The error is cleared by a stream started after it (`New streaming session started`, `CLIENT CONNECTED`) or by a restart; Sunshine also rewrites its log when it starts.
+- `can_restart` is false while Sunshine must not restart; `busy_reason` (localized) and `busy_code` then say why:
+  - `streaming`: a Moonlight client streams (Sunshine's UDP ports `port` + 9, 10, 11 are bound, or its log says so);
+  - `stream_starting`: an RTSP connection on `port` + 21;
+  - `stream_unknown`: neither the sockets nor the log can be read;
+  - `sunshine_app`: Sunshine runs an app (a child process of the process listening on its port, or `currentgame` in `/serverinfo`);
+  - `sunshine_app_unknown`: neither can be seen;
+  - `game_running` / `game_starting`: a Sunlight session runs, or a launch waits for Sunshine;
+  - `restarting`;
+  - `not_supported`: no restart method.
+
+`POST /v1/sunshine/restart` checks the same conditions, answers `202`, publishes `sunshine.status` (`restarting`), runs `--sunshine-restart-cmd`, waits until `/serverinfo` answers again (90 s at most), then publishes `sunshine.status` and `sunshine.restarted` `{ok, error}`.
+
+- **No game is ended.** A restart stops Sunshine's own processes only, and Sunlight refuses while Sunshine runs an app, so a running game or `sunlight launch` is never killed. Sunlight and the Steam client run in their own units.
+- **Restart method.** On steam-headless, Sunshine is the system unit `steam-headless-sunshine`, and its user (the one Sunlight runs as) may restart it. With Sunshine's packages it is the user unit `sunshine`.
+- **Windows.** Sunlight restarts the `SunshineService` service when its account has the right to stop and start it. A normal user account does not, so restarts are not supported there unless Sunlight runs as an administrator or `--sunshine-restart-cmd` is set.
+
+The web UI shows the state on the System page, with a **Restart Sunshine** button.
+
 ## Languages
 
 The texts Sunlight writes for people are sent in the client's language: download hints (also in `install.attention` and the other download events), prompt titles, messages, option labels, details and disabled reasons. Each request picks a language the same way game details do: `?lang=fr`, else the first supported language of `Accept-Language` (in its order, `q=0` left out), else `--language`, else English. The event stream picks it once, from the `GET /v1/events` request, for its snapshot and every event. Supported: `en` and `fr` (`fr-FR`, `fr_CA`... count as `fr`); others fall back as above.
 
-Machine-readable fields do not change with the language: states, ids, `prompt_id`, option `id`s, and `hint_code`, the message key of a hint (`steam.restart_waiting`, `steam.remove_waiting`, `steam.attention_dialog`, `steam.stub_attention`, `steam.restarting`, `steam.removing`, `steam.dependency_first`), for clients that want their own wording. Library labels and paths in prompts, game names and texts written by custom provider definitions are shown as they are. MCP tools use `--language`; the logs stay in English.
+Machine-readable fields do not change with the language: states, ids, `prompt_id`, option `id`s, and `hint_code`, the message key of a hint (`steam.restart_waiting`, `steam.remove_waiting`, `steam.attention_dialog`, `steam.stub_attention`, `steam.restarting`, `steam.removing`, `steam.dependency_first`), for clients that want their own wording. The Sunshine status has `reason_code` and `busy_code` the same way. Library labels and paths in prompts, game names and texts written by custom provider definitions are shown as they are. MCP tools use `--language`; the logs stay in English.
 
 Example, `Accept-Language: fr-FR` while a Moonlight stream runs:
 

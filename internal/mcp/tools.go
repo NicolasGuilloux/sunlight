@@ -17,6 +17,7 @@ import (
 	"github.com/NicolasGuilloux/sunlight/internal/provider"
 	"github.com/NicolasGuilloux/sunlight/internal/session"
 	"github.com/NicolasGuilloux/sunlight/internal/settings"
+	"github.com/NicolasGuilloux/sunlight/internal/sunshine"
 )
 
 // Sessions is what the tools need from the session manager.
@@ -38,6 +39,10 @@ type Backend struct {
 	Info        func() map[string]any
 	SunshineApp string
 	Prompts     *prompt.Manager // optional: questions asked by providers
+	// Sunshine reports whether Sunshine works and restarts it (optional);
+	// Language is the language of its texts (--language).
+	Sunshine *sunshine.Health
+	Language string
 	// PublicGame rewrites local artwork paths into API URLs.
 	PublicGame func(provider.Game) provider.Game
 	// GetReady and SetReady read and change the ready detection of a game
@@ -146,6 +151,10 @@ func (s *Server) toolList() []tool {
 			"a Twitch application from dev.twitch.tv/console: client id and client secret). Omit a field to keep it, send \"\" to remove it. Only use keys the user gave you.",
 			schema: obj(map[string]any{"steamgriddb_api_key": str("SteamGridDB API key"), "igdb_client_id": str("Twitch client id"),
 				"igdb_client_secret": str("Twitch client secret")}), mutates: true, run: s.setServiceKeys},
+		{name: "restart_sunshine", description: "Restart Sunshine (the streaming host) when it is stuck: get_status shows its state under sunshine " +
+			"(ok, unhealthy, down, restarting) and whether it can restart now. Refused while a Moonlight client streams, a stream starts, " +
+			"Sunshine runs an app or a game session runs; the restart ends no game then. Returns at once; Sunshine answers again a few seconds later.",
+			schema: obj(map[string]any{}), mutates: true, run: s.restartSunshine},
 		{name: "list_prompts", description: "Open questions asked by providers during an operation (for example which Steam library to install a game into), with their options. " +
 			"An open prompt blocks its operation until it is answered, cancelled or expired.",
 			schema: obj(map[string]any{}), run: s.listPrompts},
@@ -211,7 +220,24 @@ func (s *Server) getStatus(ctx context.Context, _ json.RawMessage) (any, error) 
 	if s.Sessions != nil {
 		out["sessions"] = s.Sessions.Sessions()
 	}
+	if s.Sunshine != nil {
+		out["sunshine"] = s.Sunshine.Refresh(ctx).Localized(s.Language)
+	}
 	return out, nil
+}
+
+func (s *Server) restartSunshine(ctx context.Context, _ json.RawMessage) (any, error) {
+	if s.Sunshine == nil {
+		return nil, errors.New("Sunshine was not found on this server")
+	}
+	if err := s.Sunshine.Restart(ctx); err != nil {
+		var busy *sunshine.BusyError
+		if errors.As(err, &busy) {
+			return nil, fmt.Errorf("Sunshine cannot restart now: %s (%s)", busy.Text.String(s.Language), busy.Code)
+		}
+		return nil, err
+	}
+	return map[string]any{"state": sunshine.StateRestarting}, nil
 }
 
 func (s *Server) listGames(ctx context.Context, args json.RawMessage) (any, error) {

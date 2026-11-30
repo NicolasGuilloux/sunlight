@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -63,16 +62,8 @@ var readSockets = platformSockets
 // Streaming reports whether a client streams (or may: when Sunshine's
 // state cannot be read), with the reason.
 func (w StreamWatch) Streaming() (bool, i18n.Text) {
-	conf := map[string]string{}
-	if w.ConfigFile != "" {
-		if b, err := os.ReadFile(w.ConfigFile); err == nil {
-			conf = ParseConfig(b)
-		}
-	}
-	base := DefaultPort
-	if v, err := strconv.Atoi(strings.TrimSpace(conf["port"])); err == nil && v > 5 && v < 65535-21 {
-		base = v
-	}
+	conf := w.config()
+	base := basePort(conf)
 	sockErr := errors.New("no socket table")
 	if t, err := readSockets(); err == nil {
 		switch {
@@ -88,14 +79,7 @@ func (w StreamWatch) Streaming() (bool, i18n.Text) {
 	} else {
 		sockErr = err
 	}
-	logPath := conf["log_path"]
-	if logPath == "" {
-		logPath = "sunshine.log"
-	}
-	if !filepath.IsAbs(logPath) && !isWindowsAbs(logPath) {
-		logPath = filepath.Join(w.ConfigDir, logPath)
-	}
-	if b, err := os.ReadFile(logPath); err == nil {
+	if b, err := os.ReadFile(logPathOf(w.ConfigDir, conf)); err == nil {
 		if logStreaming(b) {
 			return true, i18n.New(i18n.BusyStreamingLog)
 		}
