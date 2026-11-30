@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -73,6 +74,11 @@ type x11Display struct {
 	atom   struct {
 		clientList, stacking, active, pid, state, fullscreen, hidden, name, utf8 xproto.Atom
 	}
+	// kwin follows KWin's own stack (KDE Wayland), started at the first
+	// Windows call; nil without KWin.
+	kwin      *kwinWatch
+	kwinTried bool
+	kwinErr   error
 }
 
 func open() (Display, error) {
@@ -114,7 +120,53 @@ func open() (Display, error) {
 	return x, nil
 }
 
-func (x *x11Display) Close() error { x.c.Close(); return nil }
+func (x *x11Display) Close() error {
+	if x.kwin != nil {
+		x.kwin.close()
+	}
+	x.c.Close()
+	return nil
+}
+
+// kwinWatch returns KWin's stack follower, started on first use, or nil
+// when KWin is not there (or was restarted and cannot be followed again).
+func (x *x11Display) kwinWatch() *kwinWatch {
+	if x.kwin != nil && !x.kwin.healthy() {
+		x.kwin.close()
+		x.kwin, x.kwinTried = nil, false // KWin restarted: load the script again
+	}
+	if !x.kwinTried {
+		x.kwinTried = true
+		x.kwin, x.kwinErr = openKWin(2 * time.Second)
+	}
+	return x.kwin
+}
+
+// Compositor says what the window states come from: "kwin" (KWin's stack
+// and X11's), or "x11" with why KWin is not followed.
+func (x *x11Display) Compositor() string {
+	if x.kwin != nil {
+		return "kwin"
+	}
+	if x.kwinErr != nil {
+		return "x11 (" + x.kwinErr.Error() + ")"
+	}
+	return "x11"
+}
+
+// Follow starts following KWin's stack now, before the game shows a
+// window: windows that exist when the watch starts count as painted.
+func (x *x11Display) Follow() { x.kwinWatch() }
+
+// KWin returns KWin's current window stack and the snapshots received
+// since the last call (debug).
+func (x *x11Display) KWin() ([]KWinSnapshot, error) {
+	k := x.kwinWatch()
+	if k == nil {
+		return nil, x.kwinErr
+	}
+	return k.take(), nil
+}
 
 func (x *x11Display) screen() (rect, error) {
 	rg, err := xproto.GetGeometry(x.c, xproto.Drawable(x.root)).Reply()
@@ -136,7 +188,11 @@ func (x *x11Display) Windows(q Query) (State, error) {
 	if err != nil {
 		return None, err
 	}
-	st, _ := Evaluate(snap, func(w Window) bool { return m.match(w.PID, func() string { return w.Title }) })
+	var kwin []KWinSnapshot
+	if k := x.kwinWatch(); k != nil {
+		kwin = k.take()
+	}
+	st := combine(snap, kwin, m)
 	return st, nil
 }
 

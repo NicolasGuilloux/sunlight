@@ -95,3 +95,19 @@ func Evaluate(s Snapshot, match func(Window) bool) (State, *Window) {
 type Inspector interface {
 	Snapshot() (Snapshot, error)
 }
+
+// KWinInspector is a Display that also follows KWin's own stack (KDE
+// Wayland). KWin returns the snapshots received since the last call, or
+// the current one when nothing changed.
+type KWinInspector interface {
+	KWin() ([]KWinSnapshot, error)
+}
+
+// Follower is a Display that follows the compositor (KWin) and should start
+// before the game opens its first window (Follow), so that window is seen
+// from its creation.
+type Follower interface {
+	Follow()
+	// Compositor says where the window states come from (debug).
+	Compositor() string
+}

@@ -53,6 +53,10 @@ type Detection struct {
 	ElapsedMS int64         `json:"elapsed_ms"`
 	// Error is a problem common to the probes (no display to inspect).
 	Error string `json:"error,omitempty"`
+	// Compositor says where the window probes read the screen: "kwin"
+	// (what KWin shows, with the X11 stack), or "x11" and why KWin is not
+	// followed.
+	Compositor string `json:"compositor,omitempty"`
 }
 
 // ProbeResult is what one probe saw.
@@ -167,6 +171,10 @@ func (r *Runner) watchReady(w readyWatch) {
 		} else {
 			env.display = d
 			defer d.Close()
+		}
+		if f, ok := env.display.(display.Follower); ok {
+			f.Follow()
+			det.Compositor = f.Compositor()
 		}
 	}
 
