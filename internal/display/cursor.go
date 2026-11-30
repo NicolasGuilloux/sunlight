@@ -9,36 +9,66 @@ import "time"
 const CursorJitter = 2
 
 // idleCursor decides when to hide and show the cursor from the pointer
-// position, sampled over time. It never looks at input events.
+// position and the window under it, sampled over time. It never looks at
+// input events. The pointer counts as idle from the first sample: one left
+// still since before the launch is hidden idle after it.
 type idleCursor struct {
 	idle     time.Duration
 	x, y     int
+	window   uint32 // top-level window under the pointer
 	known    bool
+	moved    bool // since the first sample
 	lastMove time.Time
 	hidden   bool
 }
 
-// cursorAction is what step asks for.
+// cursorAction is what step and ready ask for.
 type cursorAction int
 
 const (
 	cursorKeep cursorAction = iota
 	cursorHide
 	cursorShow
+	// cursorReassert: hidden already, but hide again (show and hide in
+	// one batch). A hide sent while the pointer was over a Wayland surface
+	// (the desktop, before the game window) is not applied to the game
+	// window that appears under a still pointer (Mewenn, 2026-11-30).
+	cursorReassert
 )
 
-// step takes the pointer position at now.
-func (c *idleCursor) step(x, y int, now time.Time) cursorAction {
-	moved := !c.known || abs(x-c.x) > CursorJitter || abs(y-c.y) > CursorJitter
-	if moved {
-		c.x, c.y, c.known, c.lastMove = x, y, true, now
+// step takes the pointer position and the window under it at now.
+func (c *idleCursor) step(x, y int, window uint32, now time.Time) cursorAction {
+	if !c.known {
+		c.x, c.y, c.window, c.known, c.lastMove = x, y, window, true, now
+		return cursorKeep
+	}
+	if abs(x-c.x) > CursorJitter || abs(y-c.y) > CursorJitter {
+		c.x, c.y, c.window, c.moved, c.lastMove = x, y, window, true, now
 		if c.hidden {
 			c.hidden = false
 			return cursorShow
 		}
 		return cursorKeep
 	}
+	newWindow := window != c.window
+	c.window = window
 	if !c.hidden && now.Sub(c.lastMove) >= c.idle {
+		c.hidden = true
+		return cursorHide
+	}
+	if c.hidden && newWindow {
+		return cursorReassert
+	}
+	return cursorKeep
+}
+
+// ready is the game on screen: hide now when the pointer has not moved
+// since the first sample (or idle ago), and hide again when hidden.
+func (c *idleCursor) ready(now time.Time) cursorAction {
+	switch {
+	case c.hidden:
+		return cursorReassert
+	case c.known && (!c.moved || now.Sub(c.lastMove) >= c.idle):
 		c.hidden = true
 		return cursorHide
 	}

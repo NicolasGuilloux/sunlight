@@ -112,7 +112,7 @@ func (r *Runner) Run(plan provider.LaunchPlan, started func(pid int), stop <-cha
 func (r *Runner) RunReady(plan provider.LaunchPlan, started func(pid int), ready func(reason string, d Detection), timeout time.Duration, stop <-chan struct{}) (Result, error) {
 	r.defaults()
 	if r.HideIdleCursor > 0 && plan.Watch.Kind != provider.WatchHold {
-		started = r.withIdleCursor(started)
+		ready = r.startIdleCursor(ready)
 		defer r.stopIdleCursor()
 	}
 	if ready == nil {
@@ -162,24 +162,28 @@ func (r *Runner) RunReady(plan provider.LaunchPlan, started func(pid int), ready
 // hideIdleCursor is display.HideIdleCursor; tests replace it.
 var hideIdleCursor = display.HideIdleCursor
 
-// withIdleCursor wraps started to begin hiding the idle cursor once the
-// game runs (not before: the user may have to answer a dialog of Steam).
-func (r *Runner) withIdleCursor(started func(pid int)) func(pid int) {
+// startIdleCursor starts hiding the idle cursor, the pointer counting as
+// idle from now: one left still since before the launch (after a click on
+// the desktop or on a dialog of Steam) goes idle later, or at once when
+// ready reports the game on screen, unless it moved. It returns ready
+// wrapped to tell the hiding (nil stays nil).
+func (r *Runner) startIdleCursor(ready func(reason string, d Detection)) func(reason string, d Detection) {
 	r.cursor.stop = make(chan struct{})
-	var once sync.Once
-	return func(pid int) {
-		once.Do(func() {
-			r.cursor.wg.Add(1)
-			go func() {
-				defer r.cursor.wg.Done()
-				if err := hideIdleCursor(r.HideIdleCursor, r.cursor.stop); err != nil {
-					r.Log.Info("cannot hide the idle cursor", "err", err)
-				}
-			}()
-		})
-		if started != nil {
-			started(pid)
+	shown := make(chan struct{})
+	r.cursor.wg.Add(1)
+	go func() {
+		defer r.cursor.wg.Done()
+		if err := hideIdleCursor(r.HideIdleCursor, r.cursor.stop, shown); err != nil {
+			r.Log.Info("cannot hide the idle cursor", "err", err)
 		}
+	}()
+	if ready == nil {
+		return nil
+	}
+	var once sync.Once
+	return func(reason string, d Detection) {
+		once.Do(func() { close(shown) })
+		ready(reason, d)
 	}
 }
 

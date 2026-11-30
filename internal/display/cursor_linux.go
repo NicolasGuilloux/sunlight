@@ -13,12 +13,15 @@ import (
 var CursorPoll = 250 * time.Millisecond
 
 // HideIdleCursor hides the X cursor (XFixes, on the whole screen) once the
-// pointer has not moved for idle, and shows it again when it moves, until
-// stop is closed. On a rootless Xwayland (KWin on steam-headless) it hides
+// pointer has not moved for idle (counted from the call: a pointer left
+// still before it is idle), and shows it again when it moves, until stop
+// is closed. A receive on ready (the game is on screen) hides it at once
+// when it has not moved; the hide is sent again then, and when the window
+// under the pointer changes. On a rootless Xwayland (KWin on steam-headless) it hides
 // the cursor over X windows: games through Proton, SDL2 or Unity, and the
 // Steam client. The X server shows the cursor again when the connection
 // closes, so a killed runner leaves nothing hidden.
-func HideIdleCursor(idle time.Duration, stop <-chan struct{}) error {
+func HideIdleCursor(idle time.Duration, stop, ready <-chan struct{}) error {
 	name := displayName()
 	if name == "" {
 		return fmt.Errorf("%w: DISPLAY is not set and no X server socket was found", ErrNoDisplay)
@@ -46,26 +49,45 @@ func HideIdleCursor(idle time.Duration, stop <-chan struct{}) error {
 			xfixes.ShowCursorChecked(c, root).Check()
 		}
 	}()
+	apply := func(a cursorAction) error {
+		switch a {
+		case cursorHide:
+			return xfixes.HideCursorChecked(c, root).Check()
+		case cursorShow:
+			return xfixes.ShowCursorChecked(c, root).Check()
+		case cursorReassert:
+			// One batch: the server handles both before it flushes to
+			// the compositor, so no frame shows the cursor.
+			xfixes.ShowCursor(c, root)
+			return xfixes.HideCursorChecked(c, root).Check()
+		}
+		return nil
+	}
+	sample := func(now time.Time) error {
+		p, err := xproto.QueryPointer(c, root).Reply()
+		if err != nil {
+			return fmt.Errorf("query pointer: %w", err)
+		}
+		return apply(ic.step(int(p.RootX), int(p.RootY), uint32(p.Child), now))
+	}
+	if err := sample(time.Now()); err != nil {
+		return err
+	}
 	tick := time.NewTicker(CursorPoll)
 	defer tick.Stop()
 	for {
+		var err error
 		select {
 		case <-stop:
 			return nil
+		case <-ready:
+			ready = nil
+			err = apply(ic.ready(time.Now()))
 		case now := <-tick.C:
-			p, err := xproto.QueryPointer(c, root).Reply()
-			if err != nil {
-				return fmt.Errorf("query pointer: %w", err)
-			}
-			switch ic.step(int(p.RootX), int(p.RootY), now) {
-			case cursorHide:
-				err = xfixes.HideCursorChecked(c, root).Check()
-			case cursorShow:
-				err = xfixes.ShowCursorChecked(c, root).Check()
-			}
-			if err != nil {
-				return fmt.Errorf("XFIXES: %w", err)
-			}
+			err = sample(now)
+		}
+		if err != nil {
+			return fmt.Errorf("XFIXES: %w", err)
 		}
 	}
 }
