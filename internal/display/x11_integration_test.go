@@ -15,6 +15,7 @@
 package display
 
 import (
+	"image/png"
 	"os"
 	"os/exec"
 	"regexp"
@@ -166,6 +167,14 @@ func TestX11Probe(t *testing.T) {
 		return
 	}
 	t.Logf("capture %v in %s", img.Bounds(), time.Since(start))
+	if path := os.Getenv("X11_PROBE_SAVE"); path != "" { // a reference to crop
+		f, err := os.Create(path)
+		if err == nil {
+			err = png.Encode(f, img)
+			f.Close()
+		}
+		t.Logf("saved %s: %v", path, err)
+	}
 	ref := imgmatch.Template(img)
 	img2, _ := d.Capture(imgmatch.Region{})
 	t.Logf("score against itself 1 s later: %.3f", imgmatch.Match(ref, img2))

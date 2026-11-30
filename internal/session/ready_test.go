@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -282,6 +283,28 @@ func TestReadyLogProbeTruncatedAndMissingFile(t *testing.T) {
 	os.WriteFile(path, []byte(string(make([]byte, 0))+"old old old old old old\n"), 0o644)
 	time.Sleep(30 * time.Millisecond)
 	os.WriteFile(path, []byte("READY\n"), 0o644) // rewritten, shorter
+	if r := w.report(t, 2*time.Second); r.reason != ReadyLog {
+		t.Fatalf("reason %q", r.reason)
+	}
+	w.finish(t)
+}
+
+// Longshot renames its log at each launch and writes a new one, which
+// can grow past the old size before a check: it is still read from its
+// start, where the ready line may be.
+func TestReadyLogProbeRotatedLog(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "longshot_log.txt")
+	filler := strings.Repeat("vk: start-up: pipelines compiling, a long line\n", 100)
+	os.WriteFile(path, []byte("vi: 10 frames presented\n"+filler), 0o644) // the last run's
+	p := plan(provider.ReadyConfig{Probes: []provider.ReadyProbe{{Type: "log", Path: path, Pattern: `vi: \d+ frames presented`}}})
+	w := startWatch(readyRunner(nil), p, nil, 5*time.Second)
+	close(w.started)
+	w.none(t, 40*time.Millisecond)
+	os.Rename(path, filepath.Join(dir, "longshot_log.1.txt"))
+	// The new log, at once longer than the old one, with the line early.
+	os.WriteFile(path+".tmp", []byte("boot\n[hos Presentation Thread] vi: 543 frames presented\n"+filler+filler), 0o644)
+	os.Rename(path+".tmp", path)
 	if r := w.report(t, 2*time.Second); r.reason != ReadyLog {
 		t.Fatalf("reason %q", r.reason)
 	}

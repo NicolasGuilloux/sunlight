@@ -388,6 +388,9 @@ type logProbe struct {
 	re      *regexp.Regexp
 	offset  int64
 	partial []byte
+	// file is the file read so far: a log rotated at launch (renamed, then
+	// created again) is a new file, read from its start.
+	file os.FileInfo
 }
 
 // maxLogRead bounds what one check reads (a game spamming its log).
@@ -396,7 +399,7 @@ const maxLogRead = 1 << 20
 func newLogProbe(res *ProbeResult, path string, re *regexp.Regexp, every time.Duration) *logProbe {
 	p := &logProbe{res: res, every: every, path: path, re: re}
 	if fi, err := os.Stat(path); err == nil {
-		p.offset = fi.Size() // only what the game writes from now on
+		p.offset, p.file = fi.Size(), fi // only what the game writes from now on
 	}
 	return p
 }
@@ -419,9 +422,10 @@ func (p *logProbe) check(*probeEnv) bool {
 		return false
 	}
 	p.res.Error = ""
-	if fi.Size() < p.offset { // truncated or replaced: start over
+	if fi.Size() < p.offset || (p.file != nil && !os.SameFile(p.file, fi)) { // truncated or replaced: start over
 		p.offset, p.partial = 0, nil
 	}
+	p.file = fi
 	if fi.Size() == p.offset {
 		return false
 	}
