@@ -58,9 +58,9 @@ func displayName() string {
 //
 // A window belongs to the game when its _NET_WM_PID is one of the game's
 // processes (SDL, GTK, Qt, Wine and Proton set it). It is full screen when
-// its _NET_WM_STATE holds _NET_WM_STATE_FULLSCREEN, or when it covers the
-// root window (borderless full screen). Hidden (minimized) and unmapped
-// windows are skipped.
+// it is viewable, covers the root window, is the topmost visible window and
+// has the focus (Evaluate); _NET_WM_STATE_FULLSCREEN alone does not count.
+// Hidden (minimized) and unmapped windows are skipped.
 type x11Display struct {
 	c    *xgb.Conn
 	name string
@@ -71,7 +71,7 @@ type x11Display struct {
 	// refuses it (tests on Xvfb).
 	noRoot bool
 	atom   struct {
-		clientList, stacking, pid, state, fullscreen, hidden, name, utf8 xproto.Atom
+		clientList, stacking, active, pid, state, fullscreen, hidden, name, utf8 xproto.Atom
 	}
 }
 
@@ -96,6 +96,7 @@ func open() (Display, error) {
 	}{
 		{&x.atom.clientList, "_NET_CLIENT_LIST"},
 		{&x.atom.stacking, "_NET_CLIENT_LIST_STACKING"},
+		{&x.atom.active, "_NET_ACTIVE_WINDOW"},
 		{&x.atom.pid, "_NET_WM_PID"},
 		{&x.atom.state, "_NET_WM_STATE"},
 		{&x.atom.fullscreen, "_NET_WM_STATE_FULLSCREEN"},
@@ -125,30 +126,68 @@ func (x *x11Display) screen() (rect, error) {
 	return rect{0, 0, int(rg.Width), int(rg.Height)}, nil
 }
 
-// Windows returns the best state among the game's windows.
+// Windows returns the best state among the game's windows (Evaluate).
 func (x *x11Display) Windows(q Query) (State, error) {
-	screen, err := x.screen()
-	if err != nil {
-		return None, err
-	}
 	m := newMatcher(q)
 	if m.empty() {
 		return None, nil
 	}
-	best := None
-	for _, w := range x.windows(false) {
-		if !m.match(x.pid(w), func() string { return x.title(w) }) {
-			continue
-		}
-		st, _ := x.state(w, screen)
-		if st == Fullscreen {
-			return st, nil
-		}
-		if st > best {
-			best = st
+	snap, err := x.Snapshot()
+	if err != nil {
+		return None, err
+	}
+	st, _ := Evaluate(snap, func(w Window) bool { return m.match(w.PID, func() string { return w.Title }) })
+	return st, nil
+}
+
+// Snapshot reads the client windows in stacking order, with their state,
+// and the focused window.
+func (x *x11Display) Snapshot() (Snapshot, error) {
+	screen, err := x.screen()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	s := Snapshot{ScreenW: screen.w, ScreenH: screen.h}
+	if r, err := xproto.GetProperty(x.c, false, x.root, x.atom.active, xproto.AtomWindow, 0, 1).Reply(); err == nil && r.Format == 32 && len(r.Value) >= 4 {
+		s.ActiveKnown, s.Active = true, xgb.Get32(r.Value)
+	}
+	for _, id := range x.windows(true) {
+		s.Windows = append(s.Windows, x.info(id))
+	}
+	return s, nil
+}
+
+// info reads what Evaluate needs of one window.
+func (x *x11Display) info(w xproto.Window) Window {
+	out := Window{ID: uint32(w), PID: x.pid(w), Title: x.title(w)}
+	attrs, err := xproto.GetWindowAttributes(x.c, w).Reply()
+	if err != nil {
+		return out
+	}
+	out.Viewable = attrs.MapState == xproto.MapStateViewable
+	out.InputOnly = attrs.Class == xproto.WindowClassInputOnly
+	if r, err := xproto.GetProperty(x.c, false, w, x.atom.state, xproto.AtomAtom, 0, 64).Reply(); err == nil && r.Format == 32 {
+		for i := 0; i+4 <= len(r.Value); i += 4 {
+			switch xproto.Atom(xgb.Get32(r.Value[i:])) {
+			case x.atom.hidden:
+				out.Hidden = true
+			case x.atom.fullscreen:
+				out.FullscreenHint = true
+			}
 		}
 	}
-	return best, nil
+	g, err := xproto.GetGeometry(x.c, xproto.Drawable(w)).Reply()
+	if err != nil {
+		return out
+	}
+	pos, err := xproto.TranslateCoordinates(x.c, w, x.root, 0, 0).Reply()
+	if err != nil {
+		return out
+	}
+	// Geometry excludes the X border; count it, as it is drawn on screen.
+	bw := int(g.BorderWidth)
+	out.X, out.Y, out.W, out.H = int(pos.DstX)-bw, int(pos.DstY)-bw, int(g.Width)+2*bw, int(g.Height)+2*bw
+	return out
 }
 
 // windows lists the top-level client windows: the window manager's

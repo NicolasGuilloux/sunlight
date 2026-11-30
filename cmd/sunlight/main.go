@@ -42,6 +42,7 @@ Usage:
   sunlight pair deny <id>             reject a pairing request
   sunlight clients list               list paired devices
   sunlight clients revoke <id>        revoke a device
+  sunlight windows [-watch 1m]        print the window stack the ready probes see (debug)
   sunlight version
 
 Run "sunlight <command> -h" for the flags of a command.
@@ -73,6 +74,8 @@ func main() {
 		err = runPair(args)
 	case "clients":
 		err = runClients(args)
+	case "windows":
+		err = runWindows(args)
 	case "version":
 		fmt.Println("sunlight", version.Version)
 	case "help", "-h", "--help":

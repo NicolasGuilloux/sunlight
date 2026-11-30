@@ -106,6 +106,11 @@ func (r rect) covers(screen rect) bool {
 		r.x+r.w >= screen.x+screen.w && r.y+r.h >= screen.y+screen.h
 }
 
+// intersects reports whether r and o overlap.
+func (r rect) intersects(o rect) bool {
+	return r.x < o.x+o.w && o.x < r.x+r.w && r.y < o.y+o.h && o.y < r.y+r.h
+}
+
 // bigEnough reports whether r can be a game window.
 func (r rect) bigEnough() bool { return r.w >= minGameWindowW && r.h >= minGameWindowH }
 
