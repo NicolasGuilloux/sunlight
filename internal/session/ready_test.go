@@ -273,6 +273,30 @@ func TestReadyLogProbeTailsFromLaunch(t *testing.T) {
 	w.finish(t)
 }
 
+// delay_ms: OoT's log line comes ~7 s before its fade-in ends; the probe
+// counts that long after its match.
+func TestReadyProbeDelay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "longshot.log")
+	os.WriteFile(path, nil, 0o644)
+	p := plan(provider.ReadyConfig{Probes: []provider.ReadyProbe{{Type: "log", Path: path, Pattern: `Scene loaded`, DelayMS: 300}}})
+	w := startWatch(readyRunner(&fakeDisplay{}), p, []int{200}, 5*time.Second)
+	close(w.started)
+	os.WriteFile(path, []byte("Scene loaded\n"), 0o644)
+	start := time.Now()
+	r := w.report(t, 2*time.Second)
+	if r.reason != ReadyLog || !r.det.Probes[0].Matched {
+		t.Fatalf("report %+v", r)
+	}
+	if took := time.Since(start); took < 300*time.Millisecond {
+		t.Errorf("ready %s after the line, want delay_ms", took)
+	}
+	w.finish(t)
+
+	if err := (provider.ReadyProbe{Type: "log", Path: path, Pattern: "x", DelayMS: 70000}).Validate(); err == nil {
+		t.Error("delay_ms over 60 s accepted")
+	}
+}
+
 func TestReadyLogProbeTruncatedAndMissingFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "game.log")

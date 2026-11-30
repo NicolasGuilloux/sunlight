@@ -178,7 +178,7 @@ func (r *Runner) watchReady(w readyWatch) {
 	tick := time.NewTicker(tickEvery)
 	defer tick.Stop()
 
-	since := make([]time.Time, len(probes)) // level probes: matching since
+	since := make([]time.Time, len(probes)) // matching since (level probes), matched at (latched ones)
 	done := make([]bool, len(probes))       // satisfied (debounced or latched)
 	next := make([]time.Time, len(probes))
 	started := w.started
@@ -218,6 +218,15 @@ func (r *Runner) watchReady(w readyWatch) {
 				if done[i] && !p.level() {
 					continue // latched
 				}
+				delay := time.Duration(cfg.Probes[i].DelayMS) * time.Millisecond
+				if !p.level() && !since[i].IsZero() {
+					// Latched, waiting for its delay_ms: no more checks.
+					if now.Sub(since[i]) >= delay {
+						done[i], last = true, i
+						p.result().Matched = true
+					}
+					continue
+				}
 				if now.Before(next[i]) {
 					continue
 				}
@@ -226,7 +235,10 @@ func (r *Runner) watchReady(w readyWatch) {
 				switch {
 				case !p.level():
 					if ok {
-						done[i], last = true, i
+						since[i] = now
+						if delay <= 0 {
+							done[i], last = true, i
+						}
 					}
 				case !ok:
 					since[i], done[i] = time.Time{}, false
@@ -234,7 +246,7 @@ func (r *Runner) watchReady(w readyWatch) {
 					if since[i].IsZero() {
 						since[i] = now
 					}
-					if !done[i] && now.Sub(since[i]) >= debounce {
+					if !done[i] && now.Sub(since[i]) >= debounce+delay {
 						done[i], last = true, i
 					}
 				}

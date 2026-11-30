@@ -1292,7 +1292,8 @@ async function viewReady(r) {
             probeKinds.map(([k, l]) => h("option", { value: k, selected: k === p.type }, l))),
           h("button", { class: "btn small danger icon-only", type: "button", title: "Remove", "aria-label": "Remove", onclick: () => { cfg.probes.splice(i, 1); if (!cfg.probes.length) delete cfg.probes; crop = null; touch(); draw(); } }, icon("trash")))),
       h("p", { class: "muted small" }, help),
-      h("div", { class: "form-grid" }, probeFields(p, i)),
+      h("div", { class: "form-grid" }, probeFields(p, i),
+        field("Wait after a match (ms)", num(p, "delay_ms", { min: "0", max: "60000", step: "500", placeholder: "0" }), "Counts the probe as matched this long after it matched, e.g. for a log line written before the game's fade-in.")),
       resultChip(i));
   }
 

@@ -75,6 +75,10 @@ type ReadyProbe struct {
 	// IntervalMS is the check period (defaults: 250 for windows and logs,
 	// 400 for images, 1000 for commands).
 	IntervalMS int `json:"interval_ms,omitempty"`
+	// DelayMS waits this long after the probe matched before it counts
+	// (default 0): for a sign that comes a bit before the picture, such as
+	// a log line written before the game's own fade-in from black.
+	DelayMS int `json:"delay_ms,omitempty"`
 	// Template is the reduced reference image, filled by the server when it
 	// builds a launch plan. Never set it by hand.
 	Template *imgmatch.Gray `json:"template,omitempty"`
@@ -152,6 +156,9 @@ func (p ReadyProbe) Validate() error {
 	}
 	if p.IntervalMS < 0 || p.IntervalMS > 60000 {
 		return errors.New("interval_ms: 0 (default) to 60000")
+	}
+	if p.DelayMS < 0 || p.DelayMS > 60000 {
+		return errors.New("delay_ms: 0 (default) to 60000")
 	}
 	if p.Template != nil {
 		return errors.New("template is computed by the server: set image instead")
