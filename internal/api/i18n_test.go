@@ -71,7 +71,7 @@ func TestTextsInTheClientLanguage(t *testing.T) {
 
 	tk, err := e.server.Prompts.Open(prompt.Prompt{Provider: "steam", GameID: "620", GameName: "Portal 2",
 		TitleText: i18n.New(i18n.SteamPromptWhere, "Portal 2").Ptr(),
-		Options:   []prompt.Option{{ID: "/games", Label: "/games", DetailText: i18n.New(i18n.SteamPromptFree, i18n.Bytes(412<<30)).Ptr()}}})
+		Options:   []prompt.Option{{ID: "/games", Label: "/games", DetailText: i18n.New(i18n.SteamPromptFree, i18n.Bytes(412e9)).Ptr()}}})
 	if err != nil {
 		t.Fatal(err)
 	}

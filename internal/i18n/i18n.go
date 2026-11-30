@@ -128,8 +128,9 @@ func (t Text) String(lang string) string {
 // Mo in French) and its decimal separator.
 type Bytes int64
 
-// FormatBytes writes n with one decimal under 10 of a unit ("2.3 GB",
-// "2,3 Go", "820 MB").
+// FormatBytes writes n in decimal units (1 GB = 10^9 bytes, as Apple
+// platforms, Steam and disk makers show sizes) with one decimal under 10 of
+// a unit ("2.3 GB", "2,3 Go", "820 MB").
 func FormatBytes(n int64, lang string) string {
 	fr := Pick(lang) == French
 	units := []string{"B", "KB", "MB", "GB", "TB"}
@@ -138,8 +139,8 @@ func FormatBytes(n int64, lang string) string {
 	}
 	f := float64(n)
 	i := 0
-	for f >= 1024 && i < len(units)-1 {
-		f /= 1024
+	for f >= 1000 && i < len(units)-1 {
+		f /= 1000
 		i++
 	}
 	var s string

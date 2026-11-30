@@ -225,18 +225,18 @@ func TestLibraryPromptFlow(t *testing.T) {
 	}
 	p := ps[0]
 	if p.ID != d.PromptID || p.Provider != "steam" || p.GameID != "620" || p.GameName != "Portal 2" || p.Kind != prompt.KindChoice ||
-		p.Title != "Où installer Portal 2 ?" || p.Message != "Taille estimée : 13 Go." {
+		p.Title != "Où installer Portal 2 ?" || p.Message != "Taille estimée : 14 Go." {
 		t.Errorf("prompt %+v", p)
 	}
 	if len(p.Options) != 2 {
 		t.Fatalf("options %+v", p.Options)
 	}
 	home, games := p.Options[0], p.Options[1]
-	if home.ID != e.in.Root || home.Label != e.in.Root || home.Detail != "500 Go libres" || !home.Recommended || home.Disabled {
+	if home.ID != e.in.Root || home.Label != e.in.Root || home.Detail != "537 Go libres" || !home.Recommended || home.Disabled {
 		t.Errorf("root option %+v", home)
 	}
-	if games.ID != e.in.Extra || games.Label != "Games ("+e.in.Extra+")" || games.Detail != "5 Go libres" || games.Recommended ||
-		!games.Disabled || games.DisabledReason != "Espace insuffisant : 13 Go nécessaires" {
+	if games.ID != e.in.Extra || games.Label != "Games ("+e.in.Extra+")" || games.Detail != "5,4 Go libres" || games.Recommended ||
+		!games.Disabled || games.DisabledReason != "Espace insuffisant : 14 Go nécessaires" {
 		t.Errorf("games option %+v", games)
 	}
 	if _, err := e.prompts.Answer(p.ID, e.in.Extra, "test"); !errors.Is(err, prompt.ErrInvalidOption) {
@@ -439,11 +439,11 @@ func TestRecommendedIsSteamDefault(t *testing.T) {
 	// English.
 	e.s.cfg.Language = "en"
 	p = e.s.libraryPrompt(620, "Portal 2", libs, 13*gib)
-	if p.Title != "Where to install Portal 2?" || p.Options[0].Detail != "500 GB free" || p.Options[1].DisabledReason != "Not enough space: 13 GB needed" {
+	if p.Title != "Where to install Portal 2?" || p.Options[0].Detail != "537 GB free" || p.Options[1].DisabledReason != "Not enough space: 14 GB needed" {
 		t.Errorf("english %+v", p)
 	}
 	// The same prompt for a French client.
-	if fr := p.Localized("fr-FR"); fr.Title != "Où installer Portal 2 ?" || fr.Options[0].Detail != "500 Go libres" || fr.Options[1].DisabledReason != "Espace insuffisant : 13 Go nécessaires" {
+	if fr := p.Localized("fr-FR"); fr.Title != "Où installer Portal 2 ?" || fr.Options[0].Detail != "537 Go libres" || fr.Options[1].DisabledReason != "Espace insuffisant : 14 Go nécessaires" {
 		t.Errorf("french %+v", fr)
 	}
 }

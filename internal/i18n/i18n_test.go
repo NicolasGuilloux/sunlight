@@ -29,7 +29,7 @@ func TestText(t *testing.T) {
 	if got := txt.String("fr-FR"); got != "Steam redémarrera pour supprimer le jeu, sans fenêtre de confirmation, dès qu'aucun jeu ni stream ne sera en cours (Hades est en cours)." {
 		t.Errorf("fr %q", got)
 	}
-	if got := New(SteamPromptSize, Bytes(13<<30)).String("fr"); got != "Taille estimée : 13 Go." {
+	if got := New(SteamPromptSize, Bytes(13e9)).String("fr"); got != "Taille estimée : 13 Go." {
 		t.Errorf("bytes %q", got)
 	}
 	if got := Raw("Mon jeu").String("en"); got != "Mon jeu" {
@@ -72,13 +72,15 @@ func verbs(s string) string {
 }
 
 func TestFormatBytes(t *testing.T) {
-	const gib = 1 << 30
-	for n, want := range map[int64]string{512: "512 o", 1536: "1,5 Ko", 412 * gib: "412 Go", 3 * gib / 2: "1,5 Go", 2 * 1024 * gib: "2 To"} {
+	const gb = 1e9
+	for n, want := range map[int64]string{512: "512 o", 1500: "1,5 Ko", 412 * gb: "412 Go", 3 * gb / 2: "1,5 Go", 2000 * gb: "2 To",
+		// Mewenn's free space: 6.5 TB, as Apple platforms show it (5.9 TiB).
+		6_501_000_000_000: "6,5 To"} {
 		if got := FormatBytes(n, "fr"); got != want {
 			t.Errorf("FormatBytes(%d) = %q, want %q", n, got, want)
 		}
 	}
-	if got := FormatBytes(412*gib, "en"); got != "412 GB" {
+	if got := FormatBytes(412*gb, "en"); got != "412 GB" {
 		t.Errorf("english %q", got)
 	}
 }
