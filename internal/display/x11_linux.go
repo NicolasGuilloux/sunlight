@@ -67,7 +67,10 @@ type x11Display struct {
 	root xproto.Window
 	lsb  bool // image byte order of the server
 	bpp  map[byte]byte
-	atom struct {
+	// noRoot skips the root window in Capture, as a rootless Xwayland
+	// refuses it (tests on Xvfb).
+	noRoot bool
+	atom   struct {
 		clientList, stacking, pid, state, fullscreen, hidden, name, utf8 xproto.Atom
 	}
 }
@@ -201,7 +204,8 @@ func (x *x11Display) title(w xproto.Window) string {
 // state returns the state of w and its rectangle on the root window.
 func (x *x11Display) state(w xproto.Window, screen rect) (State, rect) {
 	attrs, err := xproto.GetWindowAttributes(x.c, w).Reply()
-	if err != nil || attrs.MapState != xproto.MapStateViewable {
+	// InputOnly windows (KWin keeps one over the whole screen) draw nothing.
+	if err != nil || attrs.MapState != xproto.MapStateViewable || attrs.Class == xproto.WindowClassInputOnly {
 		return None, rect{}
 	}
 	fullscreen := false
@@ -237,46 +241,64 @@ func (x *x11Display) state(w xproto.Window, screen rect) (State, rect) {
 
 // Capture reads a region of the root window. A rootless Xwayland (KWin)
 // keeps no contents in its root window (GetImage answers BadMatch), so the
-// region is then read from the topmost window that covers the screen, or
-// failing that the largest visible one: a full screen game.
+// region is then read from the visible windows instead, the topmost full
+// screen one first (a full screen game), then by size, until one can be
+// read.
 func (x *x11Display) Capture(r imgmatch.Region) (image.Image, error) {
 	screen, err := x.screen()
 	if err != nil {
 		return nil, err
 	}
-	img, rootErr := x.getImage(x.root, r.Rect(screen.w, screen.h))
-	if rootErr == nil {
-		return img, nil
+	rootErr := errors.New("skipped")
+	if !x.noRoot {
+		var img image.Image
+		if img, rootErr = x.getImage(x.root, r.Rect(screen.w, screen.h)); rootErr == nil {
+			return img, nil
+		}
 	}
-	w, wr, ok := x.topWindow(screen)
-	if !ok {
-		return nil, fmt.Errorf("capture %s: root window: %v; no visible window to read instead", x.name, rootErr)
+	errs := []string{fmt.Sprintf("root window: %v", rootErr)}
+	cands := x.captureCandidates(screen)
+	if len(cands) == 0 {
+		return nil, fmt.Errorf("capture %s: %s; no visible X window to read instead (native Wayland windows cannot be read)", x.name, errs[0])
 	}
-	img, err = x.getImage(w, r.Rect(wr.w, wr.h))
-	if err != nil {
-		return nil, fmt.Errorf("capture %s: root window: %v; window %d: %w", x.name, rootErr, w, err)
+	for _, c := range cands {
+		// GetImage takes coordinates inside the window's border.
+		w, h := c.r.w, c.r.h
+		if g, err := xproto.GetGeometry(x.c, xproto.Drawable(c.w)).Reply(); err == nil {
+			w, h = int(g.Width), int(g.Height)
+		}
+		img, err := x.getImage(c.w, r.Rect(w, h))
+		if err == nil {
+			return img, nil
+		}
+		if len(errs) < 4 {
+			errs = append(errs, fmt.Sprintf("window %d: %v", c.w, err))
+		}
 	}
-	return img, nil
+	return nil, fmt.Errorf("capture %s: %s", x.name, strings.Join(errs, "; "))
 }
 
-// topWindow picks the window to capture when the root cannot be read.
-func (x *x11Display) topWindow(screen rect) (xproto.Window, rect, bool) {
-	var largest xproto.Window
-	var largestRect rect
+type candidate struct {
+	w xproto.Window
+	r rect
+}
+
+// captureCandidates lists the windows to capture when the root cannot be
+// read: the full screen ones, topmost first, then the others, largest
+// first.
+func (x *x11Display) captureCandidates(screen rect) []candidate {
+	var full, other []candidate
 	ws := x.windows(true)
 	for i := len(ws) - 1; i >= 0; i-- { // top first
-		st, r := x.state(ws[i], screen)
-		if st == None {
-			continue
-		}
-		if st == Fullscreen {
-			return ws[i], r, true
-		}
-		if r.area() > largestRect.area() {
-			largest, largestRect = ws[i], r
+		switch st, r := x.state(ws[i], screen); st {
+		case Fullscreen:
+			full = append(full, candidate{ws[i], r})
+		case Shown:
+			other = append(other, candidate{ws[i], r})
 		}
 	}
-	return largest, largestRect, largest != 0
+	sort.SliceStable(other, func(i, j int) bool { return other[i].r.area() > other[j].r.area() })
+	return append(full, other...)
 }
 
 func (x *x11Display) getImage(w xproto.Window, r image.Rectangle) (image.Image, error) {
