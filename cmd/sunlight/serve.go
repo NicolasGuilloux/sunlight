@@ -69,6 +69,7 @@ type serveConfig struct {
 	MDNS            bool
 	SunshineState   string
 	SunshineConfig  string
+	SunshineDir     string
 	SunshineRestart string
 	TLSFromSunshine string
 	ExportBinary    string
@@ -119,6 +120,7 @@ func parseServe(args []string) (serveConfig, error) {
 	f.String(&c.SunshineState, "sunshine-state", "", "path to sunshine_state.json: Sunshine's unique id and paired clients (default: found in Sunshine's config directory)")
 	f.String(&c.SunshineRestart, "sunshine-restart-cmd", "", "shell command that restarts Sunshine (POST /v1/sunshine/restart, never while it streams or runs an app); default: systemctl restart steam-headless-sunshine, else systemctl --user restart sunshine, when that unit exists (on Windows: the SunshineService service, when this account may restart it); none disables restarts")
 	f.String(&c.SunshineConfig, "sunshine-config", "", "Sunshine's sunshine.conf or config directory (default: ~/.config/sunshine, C:\\Program Files\\Sunshine\\config, ...)")
+	f.String(&c.SunshineDir, "sunshine-dir", "", "Sunshine's config directory, where the relative paths of sunshine.conf point, when --sunshine-config is a file elsewhere (NixOS: ~/.config/sunshine); default: the directory of --sunshine-config")
 	f.String(&c.TLSFromSunshine, "tls-from-sunshine", tlscert.SunshineAuto, "serve Sunshine's certificate so Moonlight-paired devices connect without a PIN: auto (when readable), on (required) or off")
 	f.String(&c.ExportBinary, "export-binary", "", "copy this executable to a path at startup (to run `sunlight agent` from a shared volume)")
 	f.String(&c.ControlSocket, "control-socket", "", "Unix socket where `sunlight launch` and `sunlight stop` reach the server (default <data-dir>/control.sock)")
@@ -181,7 +183,7 @@ func (c serveConfig) settings(store *settings.Store) map[string]any {
 		"steam": c.Steam, "steam_root": c.SteamRoot, "steam_api_key": set(c.SteamAPIKey), "steam_id": c.SteamID,
 		"path_map": c.PathMap, "launcher": c.Launcher, "steam_cmd": c.SteamCmd, "agent_socket": c.AgentSocket,
 		"confirm_cmd": c.ConfirmCmd, "confirm_delay": c.ConfirmDelay.String(), "allow_cidr": c.AllowCIDR,
-		"allow_any": c.AllowAny, "mdns": c.MDNS, "sunshine_state": c.SunshineState, "sunshine_config": c.SunshineConfig, "sunshine_restart_cmd": c.SunshineRestart, "tls_from_sunshine": c.TLSFromSunshine, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp, "ready_timeout": c.ReadyTimeout.String(), "hide_idle_cursor": c.HideCursor.String(),
+		"allow_any": c.AllowAny, "mdns": c.MDNS, "sunshine_state": c.SunshineState, "sunshine_config": c.SunshineConfig, "sunshine_dir": c.SunshineDir, "sunshine_restart_cmd": c.SunshineRestart, "tls_from_sunshine": c.TLSFromSunshine, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp, "ready_timeout": c.ReadyTimeout.String(), "hide_idle_cursor": c.HideCursor.String(),
 		"steam_launch_args": c.SteamLaunchArgs, "steam_library_install": c.SteamLibInstall, "steam_uninstall": c.SteamUninstall, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
 		"igdb":           set(store.Get().IGDBClientID),
 		"artwork_prefer": c.ArtworkPrefer, "language": c.Language, "web": c.Web, "log_file": c.LogFile, "mcp": c.MCP, "mcp_listen": c.MCPListen,
@@ -409,7 +411,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 	}
 	// Sunshine pairing: serve Sunshine's certificate and accept the client
 	// certificates of the devices paired with it (files only read).
-	sunPaths, sunFound := sunshine.Locate(cfg.SunshineConfig, cfg.SunshineState, steamRoot)
+	sunPaths, sunFound := sunshine.Locate(cfg.SunshineConfig, cfg.SunshineDir, cfg.SunshineState, steamRoot)
 	if st != nil {
 		var stream *sunshine.StreamWatch
 		if sunFound {

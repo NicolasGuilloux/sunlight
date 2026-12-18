@@ -14,3 +14,7 @@ coverage.*
 .idea/
 .vscode/
 .DS_Store
+
+# Nix
+/result
+/result-*

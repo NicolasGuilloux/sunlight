@@ -73,20 +73,28 @@ func TestResolve(t *testing.T) {
 
 func TestLocate(t *testing.T) {
 	dir := t.TempDir()
-	if _, ok := Locate(filepath.Join(dir, "nope", "sunshine.conf"), "", ""); !ok {
+	if _, ok := Locate(filepath.Join(dir, "nope", "sunshine.conf"), "", "", ""); !ok {
 		t.Error("explicit config file must be used even when missing")
 	}
 	os.WriteFile(filepath.Join(dir, "sunshine.conf"), []byte("file_state = st.json\ncert = c.pem\n"), 0o644)
-	p, ok := Locate(dir, "", "")
+	p, ok := Locate(dir, "", "", "")
 	if !ok || p.ConfigFile != filepath.Join(dir, "sunshine.conf") || p.State != filepath.Join(dir, "st.json") || p.Cert != filepath.Join(dir, "c.pem") {
 		t.Fatalf("Locate(dir) = %+v %v", p, ok)
 	}
 	// --sunshine-state alone: its directory is the config directory, the
 	// flag wins over file_state.
 	state := filepath.Join(dir, "other.json")
-	p, _ = Locate("", state, "")
+	p, _ = Locate("", "", state, "")
 	if p.State != state || p.ConfigDir != dir || p.Cert != filepath.Join(dir, "c.pem") {
 		t.Fatalf("Locate(state) = %+v", p)
+	}
+	// NixOS: sunshine.conf in the Nix store, relative paths in the config
+	// directory.
+	store := filepath.Join(t.TempDir(), "sunshine.conf")
+	os.WriteFile(store, []byte("file_apps = /nix/store/x-apps.json\n"), 0o444)
+	p, _ = Locate(store, dir, "", "")
+	if p.ConfigFile != store || p.ConfigDir != dir || p.State != filepath.Join(dir, "sunshine_state.json") || p.Apps != "/nix/store/x-apps.json" {
+		t.Fatalf("Locate(file, dir) = %+v", p)
 	}
 	// Found next to the Steam root (steam-headless: one home for both).
 	home := t.TempDir()
@@ -94,7 +102,7 @@ func TestLocate(t *testing.T) {
 	os.WriteFile(filepath.Join(home, ".config", "sunshine", "sunshine_state.json"), []byte(`{}`), 0o600)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
-	if p, ok := Locate("", "", filepath.Join(home, ".local", "share", "Steam")); !ok || p.ConfigDir != filepath.Join(home, ".config", "sunshine") {
+	if p, ok := Locate("", "", "", filepath.Join(home, ".local", "share", "Steam")); !ok || p.ConfigDir != filepath.Join(home, ".config", "sunshine") {
 		if !strings.Contains(strings.Join(ConfigDirs(""), ","), "Program Files") { // not on Windows
 			t.Fatalf("Locate(steam root) = %+v %v", p, ok)
 		}

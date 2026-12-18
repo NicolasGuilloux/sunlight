@@ -92,10 +92,13 @@ func ConfigDirs(steamRoot string) []string {
 }
 
 // Locate finds Sunshine's files. config is a sunshine.conf path or a config
-// directory, state a sunshine_state.json path (both optional, flags); without
-// them the usual directories are searched for sunshine.conf or
-// sunshine_state.json. ok is false when no Sunshine config directory exists.
-func Locate(config, state, steamRoot string) (Paths, bool) {
+// directory, configDir the config directory when sunshine.conf lives
+// elsewhere (NixOS passes a sunshine.conf from the Nix store, while relative
+// paths still point into ~/.config/sunshine), state a sunshine_state.json
+// path (all optional, flags); without them the usual directories are
+// searched for sunshine.conf or sunshine_state.json. ok is false when no
+// Sunshine config directory exists.
+func Locate(config, configDir, state, steamRoot string) (Paths, bool) {
 	var dir, file string
 	switch {
 	case config != "":
@@ -113,6 +116,9 @@ func Locate(config, state, steamRoot string) (Paths, bool) {
 				break
 			}
 		}
+	}
+	if configDir != "" {
+		dir = configDir
 	}
 	if dir == "" {
 		return Paths{}, false

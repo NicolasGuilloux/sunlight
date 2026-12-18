@@ -75,6 +75,53 @@ On a desktop, install it as a service of your user: `sunlight service install --
 
 In a steam-headless container that runs systemd (the current images do), the same command works from the Steam user's shell inside the container: the binary goes to the persistent home (`~/.local/bin/sunlight`), the unit to `~/.config/systemd/user/`, and Sunshine's `Sunlight` app runs `~/.local/bin/sunlight launch`. Emulators installed in that home (for example `~/Applications/Lichii.AppImage`) are found by their provider types.
 
+### NixOS (flake)
+
+The flake gives the package (`packages.<system>.sunlight`, also through `overlays.default`) and a NixOS module, `nixosModules.default`. The module runs Sunlight as a **systemd user service** of the graphical session, like the `services.sunshine` module runs Sunshine, so it runs as the user logged in to Steam. With `services.sunshine` enabled, the module also adds the `Sunlight` app (`sunlight launch`, with `sunlight stop` as undo) to `services.sunshine.applications`.
+
+```nix
+{
+  inputs.sunlight.url = "github:NicolasGuilloux/sunlight";
+
+  outputs = { nixpkgs, sunlight, ... }: {
+    nixosConfigurations.gaming-pc = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        sunlight.nixosModules.default
+        {
+          services.sunshine = { enable = true; openFirewall = true; capSysAdmin = true; };
+          programs.steam.enable = true;
+          services.sunlight = {
+            enable = true;
+            openFirewall = true;                       # 47900 (API, web UI) and 47901 (MCP), TCP
+            settings = { name = "Living room"; language = "fr"; };   # `sunlight serve` flags, without `--`
+            environmentFile = "/run/secrets/sunlight.env";            # SUNLIGHT_STEAM_API_KEY=..., optional
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `services.sunlight.enable` | `false` | Install Sunlight (the `sunlight` command too, for `sunlight pair approve`) and start it with the graphical session. |
+| `port`, `mcpPort` | `47900`, `47901` | `--listen` and `--mcp-listen` (`null` disables MCP). `openFirewall` opens both. |
+| `settings` | `{ }` | Other `serve` flags. They end up in the Nix store: put keys in `environmentFile`, `~/.config/sunlight/sunlight.env` (read too) or the web UI. |
+| `extraArgs`, `autoStart`, `package` | | Extra arguments; start with the session or by hand (`systemctl --user start sunlight`); the package. |
+| `sunshine.enable` | `services.sunshine.enable` | Add the Sunshine app and point Sunlight at the `sunshine.conf` the Sunshine module generates. |
+| `sunshine.appName`, `sunshine.app` | `Sunlight`, `{ }` | Name of that app (`--sunshine-app`), and extra apps.json fields (`image-path`...). |
+
+What the Sunshine integration changes:
+
+- Sunshine's apps come from Nix (`services.sunshine.applications`): they can no longer be edited in Sunshine's web UI, and Sunlight cannot write apps.json (it has no need to: the app is there). Add your other apps to `services.sunshine.applications.apps`; the list is merged with the Sunlight app.
+- `sunshine.conf` is in the Nix store, while Sunshine keeps its certificate and `sunshine_state.json` in `~/.config/sunshine`. The module passes the first with `--sunshine-config` and the second with `SUNLIGHT_SUNSHINE_DIR`, so [Sunshine pairing](#sunshine-pairing), the stream checks and the Sunshine restart (`systemctl --user restart sunshine`) work as elsewhere.
+- mDNS goes through avahi, which `services.sunshine` enables with user services publishing: the log shows `backend=avahi`.
+- Both are user services: a user unit stops at logout. On a PC that logs in automatically to Steam, that is the session that streams.
+
+`nix flake check` builds the package and evaluates the module next to `services.sunshine`. `nix develop` gives Go and make.
+
 ### Windows
 
 Run `sunlight-windows-amd64.exe` as the user logged in to Steam. The Steam root comes from `HKCU\Software\Valve\Steam\SteamPath`, and commands go through `steam.exe` (`HKCU\...\SteamExe`). To start it at logon, run `sunlight.exe service install` once from that user's terminal (see [Running as a service](#running-as-a-service)). A real Windows service is not used: it runs in session 0 under another account, where the user's registry hive and Steam client are out of reach.
@@ -165,6 +212,7 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--sunshine-state` | auto | `sunshine_state.json`: Sunshine's unique id (published) and the devices paired with Sunshine. Default: `file_state` from Sunshine's config directory. |
 | `--sunshine-restart-cmd` | auto | Shell command that restarts Sunshine for `POST /v1/sunshine/restart` (see [Restarting Sunshine](#restarting-sunshine)). Default on Linux: `systemctl restart steam-headless-sunshine` when that unit exists, else `systemctl --user restart sunshine` when that one does; on Windows the `SunshineService` service, when the account running Sunlight may stop and start it. `none` disables restarts. |
 | `--sunshine-config` | auto | Sunshine's `sunshine.conf` or config directory. Default: the first of `$XDG_CONFIG_HOME/sunshine`, `~/.config/sunshine`, the Flatpak one, the `.config/sunshine` next to the Steam root (steam-headless), `/home/default/.config/sunshine`; on Windows `%ProgramFiles%\Sunshine\config`. |
+| `--sunshine-dir` | directory of `--sunshine-config` | Sunshine's config directory, where the relative paths of `sunshine.conf` point (`credentials/`, `sunshine_state.json`), when `--sunshine-config` is a file kept elsewhere. The NixOS module sets it: there `sunshine.conf` is in the Nix store and the rest in `~/.config/sunshine`. |
 | `--tls-from-sunshine` | `auto` | Serve Sunshine's certificate (see [Sunshine pairing](#sunshine-pairing)): `auto` when readable, Sunlight's own otherwise; `on` fails at start if it cannot be read; `off` always serves Sunlight's own. |
 | `--export-binary` | | Copy the executable to this path at startup. |
 | `--control-socket` | `<data-dir>/control.sock` (`/run/sunlight/control.sock` in Docker) | Unix socket where `sunlight launch` and `sunlight stop` reach the server. |
