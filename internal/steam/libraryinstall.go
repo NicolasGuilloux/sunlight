@@ -256,7 +256,7 @@ func (s *Provider) appInfo(appid uint32) (AppInfo, error) {
 	}
 	info, ok := infos[appid]
 	if !ok {
-		return AppInfo{}, fmt.Errorf("app %d not in appinfo.vdf", appid)
+		return AppInfo{}, fmt.Errorf("app %d not in Steam's app cache (appinfo)", appid)
 	}
 	return info, nil
 }

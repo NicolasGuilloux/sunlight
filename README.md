@@ -23,7 +23,7 @@ See [COMPANION.md](COMPANION.md) for the design notes and the decisions taken fo
 - Artwork for every provider from [SteamGridDB](https://www.steamgriddb.com/) (optional key, set in the web UI or by flag), by Steam app id or by name, cached and fetched in the background; Steam CDN artwork otherwise.
 - **Metadata for games that do not come from Steam** (games added by hand, emulators): description, developers, publishers, release date, rating, screenshots, videos, genres as categories and game modes as tags, from the Steam store (no key, exact name or `steam_appid`) and [IGDB](https://www.igdb.com/) (free Twitch credentials, every platform). See [Artwork and metadata](#artwork-and-metadata).
 - Installed Steam games from `libraryfolders.vdf` and `appmanifest_*.acf` (all library folders).
-- Owned games from the Steam Web API (`GetOwnedGames`) when a key is configured, otherwise from local files (`localconfig.vdf` of the last login, installed manifests, names and types from the binary `appcache/appinfo.vdf`).
+- Owned games from the Steam Web API (`GetOwnedGames`) when a key is configured, otherwise from local files (`localconfig.vdf` of the last login, installed manifests, names and types from the client's binary app cache: `appcache/appinfo/appinfo_*.vdf` on current clients, `appcache/appinfo.vdf` on older ones).
 - Install / uninstall through `steam://install/<appid>` and `steam://uninstall/<appid>`.
 - Download progress (bytes, percent, smoothed speed, ETA) from the appmanifest counters, and from Steam's content log and staging folder while the client downloads, pushed over Server-Sent Events.
 - Pairing with a PIN, long-lived bearer tokens, HTTPS with a self-signed certificate, LAN-only by default.
@@ -802,7 +802,7 @@ With `--steam-uninstall restart` (the default `auto` picks it with `--steam-libr
 - `--steam-library-install manifest` on Windows: the restart, `RunningAppID` and the socket tables are untested. (Linux verified on steam-headless, 2026-11-29: Sunlight's own `steam -shutdown`, the supervisor restart, live progress and dependencies, see [Installing into a chosen library](#installing-into-a-chosen-library).)
 - `pipe` mode: does the client accept a bare `steam://...` line on `~/.steam/steam.pipe`?
 - How often Steam rewrites the appmanifest during a download (it decides how smooth the progress is), and the `StateFlags` values seen during download, pause, update and uninstall.
-- `appinfo.vdf` parsing on a current client (v29 format, tested on synthetic files only).
+- `appinfo.vdf` parsing on a client still using the single file (v29 format, tested on synthetic files only). The sharded cache (`appcache/appinfo/`, v2A) was checked against a real client in December 2026.
 - mDNS visibility from an iPhone with host networking (could not be checked from the dev machine). On TrueNAS, IPv4 discovery needs the D-Bus mount described in [mDNS](#mdns).
 - Windows: registry detection, `steam.exe steam://...`, disk space on several drives.
 - Artwork URLs for recent games, which may only exist under the newer `store_item_assets` paths.

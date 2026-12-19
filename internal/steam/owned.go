@@ -188,7 +188,7 @@ func CurrentUser(root, steamID64 string) (LoginUser, error) {
 // LocalOwned approximates the owned games without a Web API key: every app
 // recorded in userdata/<accountid>/config/localconfig.vdf (apps launched or
 // installed with this account) plus the installed manifests, named and
-// filtered with appcache/appinfo.vdf. Games owned but never touched on this
+// filtered with the client's app cache (appcache/appinfo). Games owned but never touched on this
 // PC are missing; the Web API is the only complete source.
 type LocalOwned struct {
 	Root      string

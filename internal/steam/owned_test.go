@@ -63,6 +63,69 @@ func buildAppInfo(t *testing.T, version uint32, apps []AppInfo) []byte {
 	return buf
 }
 
+// buildAppInfoShard encodes one appinfo_XX.vdf of the sharded cache (v2A).
+// The second record is 2 bytes longer than the others, as in real files.
+func buildAppInfoShard(t *testing.T, apps []AppInfo) []byte {
+	t.Helper()
+	var table []string
+	enc := vdf.BinaryEncoder{Table: &table}
+	var recs, blobs []byte
+	for i, a := range apps {
+		root := vdf.NewObject("")
+		ai := root.Add(vdf.NewObject("appinfo"))
+		ai.Add(vdf.NewValue("appid", strconv.FormatUint(uint64(a.AppID), 10)))
+		c := ai.Add(vdf.NewObject("common"))
+		c.Add(vdf.NewValue("name", a.Name))
+		c.Add(vdf.NewValue("type", a.Type))
+		blob := append(make([]byte, 20), enc.Encode(nil, root)...) // SHA-1, KeyValues
+		rec := binary.LittleEndian.AppendUint32(nil, a.AppID)
+		rec = binary.LittleEndian.AppendUint32(rec, uint32(len(blobs)))
+		rec = binary.LittleEndian.AppendUint32(rec, uint32(len(blob)))
+		size := 80
+		if i == 1 {
+			size = 82
+		}
+		recs = append(recs, append(rec, make([]byte, size-len(rec))...)...)
+		blobs = append(blobs, blob...)
+	}
+	var strs []byte
+	for _, s := range table {
+		strs = append(append(strs, s...), 0)
+	}
+	buf := binary.LittleEndian.AppendUint32(nil, appInfoV2A)
+	for _, v := range []int{1, 3, 256, len(apps), len(recs), len(table), len(strs), len(blobs)} {
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(v))
+	}
+	buf = append(buf, make([]byte, 8)...)
+	return append(append(append(buf, recs...), strs...), blobs...)
+}
+
+func TestReadAppInfoShards(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "appcache")
+	os.MkdirAll(filepath.Join(dir, "appinfo"), 0o755)
+	os.WriteFile(filepath.Join(dir, "appinfo", "appinfo_03.vdf"), buildAppInfoShard(t, sampleApps[:3]), 0o644)
+	os.WriteFile(filepath.Join(dir, "appinfo", "appinfo_4a.vdf"), buildAppInfoShard(t, sampleApps[3:]), 0o644)
+	// A stale appinfo.vdf from an older client is ignored when shards exist.
+	os.WriteFile(filepath.Join(dir, "appinfo.vdf"), buildAppInfo(t, appInfoV29, []AppInfo{{AppID: 570, Name: "Old", Type: "Game"}}), 0o644)
+	all, err := ReadAppInfo(filepath.Join(dir, "appinfo.vdf"), nil)
+	if err != nil || len(all) != 4 || all[570].Name != "Dota 2" || all[228980].Type != "Config" || !all[620].IsGame() {
+		t.Fatalf("shards = %+v %v", all, err)
+	}
+	some, err := ReadAppInfo(filepath.Join(dir, "appinfo.vdf"), map[uint32]bool{620: true})
+	if err != nil || len(some) != 1 || some[620].Name != "Portal 2" {
+		t.Fatalf("filtered = %+v %v", some, err)
+	}
+	// A damaged shard: the other one is still read, with an error.
+	os.WriteFile(filepath.Join(dir, "appinfo", "appinfo_03.vdf"), []byte("*DV\x07short"), 0o644)
+	all, err = ReadAppInfo(filepath.Join(dir, "appinfo.vdf"), nil)
+	if err == nil || len(all) != 1 || all[228980].Name == "" {
+		t.Fatalf("damaged shard = %+v %v", all, err)
+	}
+	if _, err := ParseAppInfo(buildAppInfoShard(t, sampleApps)[:200], nil); err == nil {
+		t.Error("truncated shard accepted")
+	}
+}
+
 var sampleApps = []AppInfo{
 	{AppID: 570, Name: "Dota 2", Type: "Game"},
 	{AppID: 620, Name: "Portal 2", Type: "Game"},

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,9 @@ const (
 	appInfoV27 = 0x07564427
 	appInfoV28 = 0x07564428 // adds a SHA-1 of the binary data per entry
 	appInfoV29 = 0x07564429 // keys moved to a string table (Dec 2024)
+	// appInfoV2A is the sharded cache, appcache/appinfo/appinfo_XX.vdf
+	// (seen Dec 2026, replaces appcache/appinfo.vdf).
+	appInfoV2A = 0x0756442a
 )
 
 // AppInfo is the subset of appcache/appinfo.vdf data we use.
@@ -84,19 +88,45 @@ func (a AppInfo) IsGame() bool {
 	return false
 }
 
-// ReadAppInfo reads appinfo.vdf, decoding only the apps in want (all apps
-// when want is nil). The file is a binary cache maintained by the Steam client
-// with every app it has seen, owned or not.
+// ReadAppInfo reads the client's app cache, decoding only the apps in want
+// (all apps when want is nil). path is appcache/appinfo.vdf; the shards of
+// the current clients, appcache/appinfo/appinfo_*.vdf next to it, are read
+// instead when they exist. The cache is maintained by the Steam client with
+// every app it has seen, owned or not. A damaged shard does not hide the
+// others: their apps are returned with the first error.
 func ReadAppInfo(path string, want map[uint32]bool) (map[uint32]AppInfo, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	shards, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "appinfo", "appinfo_*.vdf"))
+	if len(shards) == 0 {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		return ParseAppInfo(data, want)
 	}
-	return ParseAppInfo(data, want)
+	out := map[uint32]AppInfo{}
+	var first error
+	for _, f := range shards {
+		data, err := os.ReadFile(f)
+		var infos map[uint32]AppInfo
+		if err == nil {
+			infos, err = ParseAppInfo(data, want)
+		}
+		for id, a := range infos {
+			out[id] = a
+		}
+		if err != nil && first == nil {
+			first = fmt.Errorf("%s: %w", filepath.Base(f), err)
+		}
+	}
+	return out, first
 }
 
-// ParseAppInfo parses the contents of appinfo.vdf (v27 to v29).
+// ParseAppInfo parses the contents of appinfo.vdf (v27 to v29) or of one
+// shard of the sharded cache (v2A).
 func ParseAppInfo(data []byte, want map[uint32]bool) (map[uint32]AppInfo, error) {
+	if len(data) >= 4 && binary.LittleEndian.Uint32(data) == appInfoV2A {
+		return parseAppInfoShard(data, want)
+	}
 	if len(data) < 8 {
 		return nil, fmt.Errorf("appinfo: file too short")
 	}
@@ -155,20 +185,72 @@ func ParseAppInfo(data []byte, want map[uint32]bool) (map[uint32]AppInfo, error)
 		if err != nil {
 			return out, fmt.Errorf("appinfo: app %d: %w", appid, err)
 		}
-		common := kv.Get("appinfo", "common")
-		out[appid] = AppInfo{AppID: appid, Name: common.String("name"), Type: common.String("type"),
-			InstallDir: kv.String("appinfo", "config", "installdir"), Depots: parseDepots(kv.Get("appinfo", "depots"))}
+		out[appid] = appInfoFrom(appid, kv)
 	}
 }
 
-func parseStringTable(data []byte) ([]string, error) {
-	if len(data) < 4 {
-		return nil, fmt.Errorf("appinfo: truncated string table")
+func appInfoFrom(appid uint32, kv *vdf.Node) AppInfo {
+	common := kv.Get("appinfo", "common")
+	return AppInfo{AppID: appid, Name: common.String("name"), Type: common.String("type"),
+		InstallDir: kv.String("appinfo", "config", "installdir"), Depots: parseDepots(kv.Get("appinfo", "depots"))}
+}
+
+// parseAppInfoShard parses one appinfo_XX.vdf of the sharded cache. Layout,
+// reverse-engineered from real files (little-endian):
+//
+//	header (44 bytes): magic, universe, shard index, shard count, app count,
+//	  size of the records, string count, size of the strings, size of the
+//	  data, then 8 bytes (a hash);
+//	records: per app its id, data offset and size, then PICS fields
+//	  (change number, last update, token, SHA-1...). Usually 80 bytes, but
+//	  some are longer, so they are not walked;
+//	strings: the key table of the binary KeyValues, NUL-terminated;
+//	data: per app a 20-byte SHA-1 and binary KeyValues ("appinfo", with
+//	  "appid"), back to back.
+//
+// The data section is self-delimiting, so it is read on its own.
+func parseAppInfoShard(data []byte, want map[uint32]bool) (map[uint32]AppInfo, error) {
+	const headerSize = 44
+	if len(data) < headerSize {
+		return nil, fmt.Errorf("appinfo: file too short")
 	}
-	n := int(binary.LittleEndian.Uint32(data))
-	data = data[4:]
-	if n > len(data) {
-		return nil, fmt.Errorf("appinfo: string table count %d too large", n)
+	u32 := func(i int) int { return int(binary.LittleEndian.Uint32(data[4*i:])) }
+	count, recSize, nStrings, strSize, dataSize := u32(4), u32(5), u32(6), u32(7), u32(8)
+	if recSize < 0 || strSize < 0 || dataSize < 0 || headerSize+recSize+strSize+dataSize != len(data) {
+		return nil, fmt.Errorf("appinfo: shard sizes do not match the file (%d bytes)", len(data))
+	}
+	strStart := headerSize + recSize
+	table, err := splitStrings(data[strStart:strStart+strSize], nStrings)
+	if err != nil {
+		return nil, err
+	}
+	dec := vdf.BinaryDecoder{StringTable: table}
+	out := map[uint32]AppInfo{}
+	pos, end := strStart+strSize, len(data)
+	for n := 0; pos < end; n++ {
+		if n >= count || end-pos < 20 {
+			return out, fmt.Errorf("appinfo: shard data truncated at offset %d", pos)
+		}
+		kv, used, err := dec.Decode(data[pos+20 : end])
+		if err != nil {
+			return out, fmt.Errorf("appinfo: shard entry %d: %w", n, err)
+		}
+		pos += 20 + used
+		id, err := strconv.ParseUint(kv.String("appinfo", "appid"), 10, 32)
+		if err != nil {
+			continue
+		}
+		if appid := uint32(id); want == nil || want[appid] {
+			out[appid] = appInfoFrom(appid, kv)
+		}
+	}
+	return out, nil
+}
+
+// splitStrings reads n NUL-terminated strings.
+func splitStrings(data []byte, n int) ([]string, error) {
+	if n < 0 || n > len(data) {
+		return nil, fmt.Errorf("appinfo: string count %d too large", n)
 	}
 	table := make([]string, 0, n)
 	for i := 0; i < n; i++ {
@@ -180,6 +262,13 @@ func parseStringTable(data []byte) ([]string, error) {
 		data = data[j+1:]
 	}
 	return table, nil
+}
+
+func parseStringTable(data []byte) ([]string, error) {
+	if len(data) < 4 {
+		return nil, fmt.Errorf("appinfo: truncated string table")
+	}
+	return splitStrings(data[4:], int(binary.LittleEndian.Uint32(data)))
 }
 
 // parseDepots reads the depots section: numbered depots with

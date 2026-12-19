@@ -111,7 +111,7 @@ Implemented: the instance name is the PC name, with TXT records `id` (Sunlight s
 
 - `steam://install` and `steam://uninstall` through the agent on steam-headless, and through `steam.exe` on Windows.
 - How often the appmanifest is rewritten during a download, and the `StateFlags` values seen in each phase. The tracker infers `downloading` from moving byte counters, because the busy bits may not be persisted. If the manifest updates too rarely, `logs/content_log.txt` or the size of `steamapps/downloading/<appid>` can complement it.
-- Parsing of a real `appinfo.vdf` (v29). Tests use synthetic files only.
+- Parsing of a real `appinfo.vdf` (v29). Tests use synthetic files only. The sharded cache that replaced it (`appcache/appinfo/appinfo_XX.vdf`, magic `0x0756442a`, December 2026) was checked against a real client: 243 shards, 729 apps.
 - mDNS discovery from iOS.
 - Artwork URLs for recent games, which may only exist under the newer `store_item_assets` paths.
 
