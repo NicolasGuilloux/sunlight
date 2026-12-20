@@ -27,6 +27,8 @@
       nixosModules = rec {
         sunlight = import ./nix/module.nix { inherit self; };
         default = sunlight;
+        # For the Nix edition of steam-headless (`steamHeadless.sunlight`)
+        steam-headless = import ./nix/steam-headless/module.nix { inherit self; };
       };
 
       devShells = forAllSystems (pkgs: {
@@ -40,8 +42,9 @@
         };
       });
 
-      # `nix flake check`: the package, and the module evaluated next to
-      # services.sunshine (unit and Sunshine app rendered, nothing booted).
+      # `nix flake check`: the package, the module evaluated next to
+      # services.sunshine (unit and Sunshine app rendered, nothing booted),
+      # and the steam-headless module against the options it uses.
       checks = forAllSystems (
         pkgs:
         {
@@ -69,6 +72,10 @@
             pkgs.writeText "sunlight-module-check" (
               os.config.systemd.user.units."sunlight.service".text + "\n" + apps
             );
+          steam-headless-module = import ./nix/steam-headless/check.nix {
+            inherit pkgs;
+            module = self.nixosModules.steam-headless;
+          };
         }
       );
 

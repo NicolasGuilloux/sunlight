@@ -120,7 +120,47 @@ What the Sunshine integration changes:
 - mDNS goes through avahi, which `services.sunshine` enables with user services publishing: the log shows `backend=avahi`.
 - Both are user services: a user unit stops at logout. On a PC that logs in automatically to Steam, that is the session that streams.
 
-`nix flake check` builds the package and evaluates the module next to `services.sunshine`. `nix develop` gives Go and make.
+`nix flake check` builds the package, evaluates the module next to `services.sunshine`, and evaluates the steam-headless module below against the options it uses. `nix develop` gives Go and make.
+
+### steam-headless, Nix edition (flake)
+
+For a steam-headless image built from NixOS modules (`mkSteamHeadless`, supervisord instead of systemd), `nixosModules.steam-headless` runs Sunlight inside the image, as the desktop user next to Sunshine: supervisord program `sunlight`, data in `~/.config/sunlight`, logs in `~/.cache/log/sunlight.log`. `ENABLE_SUNLIGHT=false` turns it off at run time. It only uses the image's extension points (`container.*`, `supervisor.programs`, `steamHeadless.sunshine.apps`, `steamHeadless.webUi.tabs`, `/usr/bin/sunshine-restart`).
+
+```nix
+{
+  inputs = {
+    steam-headless.url = "<the steam-headless flake>";
+    sunlight = {
+      url = "github:NicolasGuilloux/sunlight";
+      inputs.nixpkgs.follows = "steam-headless/nixpkgs";
+    };
+  };
+
+  outputs = { steam-headless, sunlight, ... }@inputs: {
+    packages.x86_64-linux.default =
+      (steam-headless.lib.mkSteamHeadless {
+        inherit inputs;
+        modules = [
+          sunlight.nixosModules.steam-headless
+          { steamHeadless.sunlight = { enable = true; settings = { name = "Living room"; language = "fr"; }; }; }
+        ];
+      }).config.system.build.image;
+  };
+}
+```
+
+| Option (`steamHeadless.sunlight.`) | Default | Purpose |
+| --- | --- | --- |
+| `enable` | `false` | Install Sunlight and start it with the container (`ENABLE_SUNLIGHT`, `true` by default once enabled). |
+| `port`, `mcpPort` | `47900`, `47901` | `--listen` and `--mcp-listen` (`null` disables MCP), exposed by the image. |
+| `settings`, `extraArgs`, `package` | `{ }`, `[ ]` | Other `serve` flags (without `--`), extra arguments, the package. Flags end up in the image: put keys in the container environment (`-e SUNLIGHT_STEAM_API_KEY=...`), `~/.config/sunlight/sunlight.env` or the web UI. |
+| `sunshineApp.name`, `sunshineApp.extraFields` | `Sunlight`, `{ }` | The Sunshine app that starts games (`--sunshine-app`), and extra apps.json fields. |
+| `webUiTab`, `webUiPort` | `true`, `47902` | A "Sunlight" tab in the steam-headless web UI, relayed in plain HTTP on `webUiPort` behind the web UI's authentication. |
+
+- **Sunshine app:** new homes get it from the image's `apps.json` template; on an existing home, the init script `91-configure_sunlight` adds it when no app has that name (previous file: `apps.json.bak-sunlight`).
+- **Web UI:** with `SUNLIGHT_WEB_PASSWORD` set (container environment or `sunlight.env`), the tab logs in to Sunlight by itself; otherwise the generated password is printed once in `sunlight.log`.
+- **Sunshine restart:** `--sunshine-restart-cmd=/usr/bin/sunshine-restart`, the image's helper (supervisord starts Sunshine again).
+- **mDNS:** the container's D-Bus has no avahi. Mount the host's with `-v /run/dbus:/run/host-dbus:ro`: the start script then publishes through the host's avahi (needed on TrueNAS, whose avahi holds port 5353).
 
 ### Windows
 
