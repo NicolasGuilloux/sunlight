@@ -3,6 +3,7 @@ package steam
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -19,9 +20,9 @@ import (
 // Steam starts the game itself, so the game does not inherit the runner's
 // environment: the Sunshine stream parameters can only reach it through the
 // launch arguments. Whether a game starts fullscreen is the game's own
-// setting; Steam has no generic switch for it. Unity games have one, and a
-// resolution switch over the one saved in their preferences: with
-// Config.UnityResolution, a Unity game (IsUnityGame) gets the stream's.
+// setting; Steam has no generic switch for it. Some engines have a
+// resolution switch over the one their games saved: a game of one of
+// Config.ResolutionEngines (DetectEngine) gets the stream's.
 func (s *Provider) LaunchPlan(ctx context.Context, id string, env provider.SunshineEnv) (provider.LaunchPlan, error) {
 	appid, err := parseAppID(id)
 	if err != nil {
@@ -42,10 +43,12 @@ func (s *Provider) LaunchPlan(ctx context.Context, id string, env provider.Sunsh
 	}
 	cmd := []string{s.cfg.ClientCmd}
 	args := provider.ExpandArgs(s.cfg.LaunchArgs, env, map[string]string{"appid": appStr})
-	if s.cfg.UnityResolution {
-		if unity := unityScreenArgs(env, args); unity != nil && IsUnityGame(installDir) {
-			s.cfg.Log.Info("unity game: launching at the stream resolution", "appid", appid, "width", env.Width, "height", env.Height)
-			args = append(args, unity...)
+	if len(s.cfg.ResolutionEngines) > 0 && env.Width > 0 && env.Height > 0 {
+		if e := DetectEngine(installDir); slices.Contains(s.cfg.ResolutionEngines, e) {
+			if res := resolutionArgs(e, env, args); res != nil {
+				s.cfg.Log.Info("launching at the stream resolution", "appid", appid, "engine", e, "width", env.Width, "height", env.Height)
+				args = append(args, res...)
+			}
 		}
 	}
 	if len(args) == 0 {

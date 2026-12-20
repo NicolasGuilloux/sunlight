@@ -33,8 +33,6 @@ func installedApp(t *testing.T, e *libEnv, library string, appid int, name strin
 
 func itoa(i int) string { return strconv.Itoa(i) }
 
-func exists(p string) bool { _, err := os.Stat(p); return err == nil }
-
 // waitGone waits for the background deletion of path.
 func waitGone(t *testing.T, path string) {
 	t.Helper()
