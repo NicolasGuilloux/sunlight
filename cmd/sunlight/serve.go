@@ -133,7 +133,7 @@ func parseServe(args []string) (serveConfig, error) {
 	f.Duration(&c.SteamAckTimeout, "steam-ack-timeout", 25*time.Second, "how long a Steam launch waits for the running client to log the command before failing with \"Steam did not start the game\" (Linux; 0 disables)")
 	f.String(&c.SteamRestartCmd, "steam-restart-cmd", "", "shell command restarting the Steam client for --steam-library-install manifest (default: steam -shutdown, then wait for the client to come back, else steam -silent)")
 	f.String(&c.SteamLaunchArgs, "steam-launch-args", "", "arguments added to every Steam game launch, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
-	f.Bool(&c.SteamUnityRes, "steam-unity-resolution", true, "start Steam games made with Unity at the stream resolution, in full screen (-screen-width/-screen-height/-screen-fullscreen), over the resolution they saved")
+	f.Bool(&c.SteamUnityRes, "steam-unity-resolution", true, "start Steam games made with Unity at the stream resolution (-screen-width/-screen-height), over the resolution they saved")
 	readSGDB := f.Secret(&c.SGDBKey, "steamgriddb-api-key", "SteamGridDB API key, enables SteamGridDB artwork for every provider")
 	f.String(&c.IGDBClientID, "igdb-client-id", "", "Twitch client id for IGDB game metadata (can also be set in the web UI)")
 	readIGDB := f.Secret(&c.IGDBSecret, "igdb-client-secret", "Twitch client secret for IGDB game metadata")

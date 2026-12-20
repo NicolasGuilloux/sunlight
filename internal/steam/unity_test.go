@@ -65,7 +65,7 @@ func TestIsUnityGame(t *testing.T) {
 }
 
 func TestUnityScreenArgs(t *testing.T) {
-	want := []string{"-screen-width", "2532", "-screen-height", "1170", "-screen-fullscreen", "1"}
+	want := []string{"-screen-width", "2532", "-screen-height", "1170"}
 	if got := unityScreenArgs(provider.SunshineEnv{Width: 2532, Height: 1170, FPS: 60}, []string{"-novid"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("args %q, want %q", got, want)
 	}
@@ -102,13 +102,13 @@ func TestLaunchPlanUnity(t *testing.T) {
 
 	layout(t, dir, "UnityPlayer.so", "dota_Data/globalgamemanagers")
 	plan, _ = s.LaunchPlan(ctx, "570", env)
-	if want := []string{"steam", "-applaunch", "570", "-screen-width", "2560", "-screen-height", "1440", "-screen-fullscreen", "1"}; !reflect.DeepEqual(plan.Command, want) {
+	if want := []string{"steam", "-applaunch", "570", "-screen-width", "2560", "-screen-height", "1440"}; !reflect.DeepEqual(plan.Command, want) {
 		t.Errorf("Unity: command %q", plan.Command)
 	}
 
 	s.cfg.LaunchArgs = "-novid -refresh {fps}"
 	plan, _ = s.LaunchPlan(ctx, "570", env)
-	if want := []string{"steam", "-applaunch", "570", "-novid", "-refresh", "120", "-screen-width", "2560", "-screen-height", "1440", "-screen-fullscreen", "1"}; !reflect.DeepEqual(plan.Command, want) {
+	if want := []string{"steam", "-applaunch", "570", "-novid", "-refresh", "120", "-screen-width", "2560", "-screen-height", "1440"}; !reflect.DeepEqual(plan.Command, want) {
 		t.Errorf("Unity with launch args: command %q", plan.Command)
 	}
 

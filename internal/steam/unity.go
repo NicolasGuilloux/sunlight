@@ -54,10 +54,12 @@ func unityData(dir string) bool {
 	return false
 }
 
-// unityScreenArgs are the Unity player options that set the resolution and
-// full screen at start, over what the game saved in its preferences. Nil
-// without a stream resolution, or when the other arguments already set the
-// screen size.
+// unityScreenArgs are the Unity player options that set the resolution at
+// start, over the one the game saved in its preferences. Nil without a
+// stream resolution, or when the other arguments already set the screen
+// size. No -screen-fullscreen: the game keeps its own full screen setting,
+// and on Mewenn that option made Hollow Knight: Silksong lose its saved
+// language (language selection screen at every start, menus in English).
 func unityScreenArgs(env provider.SunshineEnv, other []string) []string {
 	if env.Width <= 0 || env.Height <= 0 {
 		return nil
@@ -70,6 +72,5 @@ func unityScreenArgs(env provider.SunshineEnv, other []string) []string {
 	return []string{
 		"-screen-width", strconv.Itoa(env.Width),
 		"-screen-height", strconv.Itoa(env.Height),
-		"-screen-fullscreen", "1",
 	}
 }
