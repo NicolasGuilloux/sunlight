@@ -324,7 +324,7 @@ steam -applaunch <appid> [--steam-launch-args] -screen-width <W> -screen-height 
 
 - **Resolution:** `SUNSHINE_CLIENT_WIDTH` and `SUNSHINE_CLIENT_HEIGHT`, which Sunshine passes to the app's command (`sunlight launch`). When the display follows the client (steam-headless' `sunshine-set-display`), it is also the size of the desktop the game starts on. Without these variables (a launch outside a Sunshine stream), nothing is added.
 - **Detection:** a `UnityPlayer.so` (native Linux) or `UnityPlayer.dll` (Windows, also through Proton) in the install folder, or a `<game>_Data` folder holding Unity's `globalgamemanagers`, `mainData` or `data.unity3d` (older players linked into the executable), at the root of the install folder or one folder down.
-- The game gets its arguments through `steam -applaunch`, after the user's own launch options in Steam.
+- The game gets its arguments through `steam -applaunch`, after the user's own launch options in Steam. Unity writes the resolution to the game's preferences when the game exits, so a later launch without Sunlight starts at the last stream resolution.
 - Full screen stays the game's own setting: Sunlight does not pass `-screen-fullscreen`, which made Hollow Knight: Silksong forget its saved language (language selection at every start).
 - When `--steam-launch-args` already holds `-screen-width` or `-screen-height`, Sunlight adds nothing. Other games are launched as before (`steam://rungameid/<appid>` without launch arguments).
 - `--steam-unity-resolution=false` (`SUNLIGHT_STEAM_UNITY_RESOLUTION=false`, `settings.steam-unity-resolution = false` in the Nix modules) turns it off.
