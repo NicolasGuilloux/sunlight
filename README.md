@@ -156,11 +156,12 @@ For a steam-headless image built from NixOS modules (`mkSteamHeadless`, supervis
 | `settings`, `extraArgs`, `package` | `{ }`, `[ ]` | Other `serve` flags (without `--`), extra arguments, the package. Flags end up in the image: put keys in the container environment (`-e SUNLIGHT_STEAM_API_KEY=...`), `~/.config/sunlight/sunlight.env` or the web UI. |
 | `sunshineApp.name`, `sunshineApp.extraFields` | `Sunlight`, `{ }` | The Sunshine app that starts games (`--sunshine-app`), and extra apps.json fields. |
 | `webUiTab`, `webUiPort` | `true`, `47902` | A "Sunlight" tab in the steam-headless web UI, relayed in plain HTTP on `webUiPort` behind the web UI's authentication. |
+| `hostAvahiRelay` | `true` | Reach the host's avahi through a root relay (see mDNS below); `false` connects to `/run/host-dbus` directly. |
 
 - **Sunshine app:** new homes get it from the image's `apps.json` template; on an existing home, the init script `91-configure_sunlight` adds it when no app has that name (previous file: `apps.json.bak-sunlight`).
 - **Web UI:** with `SUNLIGHT_WEB_PASSWORD` set (container environment or `sunlight.env`), the tab logs in to Sunlight by itself; otherwise the generated password is printed once in `sunlight.log`.
 - **Sunshine restart:** `--sunshine-restart-cmd=/usr/bin/sunshine-restart`, the image's helper (supervisord starts Sunshine again).
-- **mDNS:** the container's D-Bus has no avahi. Mount the host's with `-v /run/dbus:/run/host-dbus:ro`: the start script then publishes through the host's avahi (needed on TrueNAS, whose avahi holds port 5353).
+- **mDNS:** the container's D-Bus has no avahi. Mount the host's with `-v /run/dbus:/run/host-dbus:ro` (needed on TrueNAS, whose avahi holds port 5353). At start, when `org.freedesktop.Avahi` is on that bus, the init script `91-configure_sunlight` starts the supervisord program `sunlight-avahi-relay`: an `xdg-dbus-proxy` running as root that passes on only the Avahi calls that publish a service, on `/run/sunlight-avahi/bus`. Sunlight publishes through it. The relay is needed because the host's D-Bus refuses users it does not know, and the desktop user (uid 1000) has no account on TrueNAS. Without avahi on the host's bus, nothing changes: Sunlight answers mDNS itself. A `DBUS_SYSTEM_BUS_ADDRESS` set in the environment or `sunlight.env` takes precedence.
 
 ### Windows
 
@@ -192,7 +193,20 @@ The built-in responder cannot share the port with an avahi configured with `disa
 
    Then run `systemctl --user restart sunlight`. The log then shows `mdns advertising ... backend=avahi`.
 
+The steam-headless Nix edition does both steps by itself once the mount is there (see [its mDNS note](#steam-headless-nix-edition-flake)).
+
 The host's avahi lets any user publish services over D-Bus (its default policy), and the service gets avahi's host name and addresses. With host networking, these are Sunlight's own.
+
+The host's dbus-daemon only accepts users that have an account on the host. It drops any other uid right after authentication, so Sunlight logs `no avahi on the system D-Bus` with `broken pipe` or `EOF`. On TrueNAS, local users start at uid 3000, so the usual container user (uid 1000) is refused. Either run Sunlight under the uid of a host user (`PUID`), or relay the bus from a root process in the container and point `DBUS_SYSTEM_BUS_ADDRESS` at the relay's socket. Sunlight authenticates without naming its uid, so the host's bus sees the relay's:
+
+```sh
+umask 000   # the socket must be writable by Sunlight's user
+xdg-dbus-proxy unix:path=/run/host-dbus/system_bus_socket /run/sunlight-avahi/bus --filter \
+  --call=org.freedesktop.Avahi=org.freedesktop.Avahi.Server.EntryGroupNew@/ \
+  --call=org.freedesktop.Avahi=org.freedesktop.Avahi.Server.GetAlternativeServiceName@/ \
+  '--call=org.freedesktop.Avahi=org.freedesktop.Avahi.EntryGroup.*@/*' \
+  '--broadcast=org.freedesktop.Avahi=org.freedesktop.Avahi.EntryGroup.StateChanged@/*'
+```
 
 **steam-headless: notifications over the stream.** At stream start, Plasma shows a speaker popup when Sunshine creates its audio sink, and Steam shows "Controller connected" and "Access Steam features" toasts over the game. [`deploy/steam-headless/stream-notifs.sh`](deploy/steam-headless/stream-notifs.sh), run as the Steam user inside steam-headless, turns them off:
 
