@@ -78,6 +78,7 @@ type serveConfig struct {
 	ReadyTimeout    time.Duration
 	HideCursor      time.Duration
 	SteamLaunchArgs string
+	SteamUnityRes   bool
 	SteamLibInstall string
 	SteamUninstall  string
 	SteamRestartCmd string
@@ -132,6 +133,7 @@ func parseServe(args []string) (serveConfig, error) {
 	f.Duration(&c.SteamAckTimeout, "steam-ack-timeout", 25*time.Second, "how long a Steam launch waits for the running client to log the command before failing with \"Steam did not start the game\" (Linux; 0 disables)")
 	f.String(&c.SteamRestartCmd, "steam-restart-cmd", "", "shell command restarting the Steam client for --steam-library-install manifest (default: steam -shutdown, then wait for the client to come back, else steam -silent)")
 	f.String(&c.SteamLaunchArgs, "steam-launch-args", "", "arguments added to every Steam game launch, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
+	f.Bool(&c.SteamUnityRes, "steam-unity-resolution", true, "start Steam games made with Unity at the stream resolution, in full screen (-screen-width/-screen-height/-screen-fullscreen), over the resolution they saved")
 	readSGDB := f.Secret(&c.SGDBKey, "steamgriddb-api-key", "SteamGridDB API key, enables SteamGridDB artwork for every provider")
 	f.String(&c.IGDBClientID, "igdb-client-id", "", "Twitch client id for IGDB game metadata (can also be set in the web UI)")
 	readIGDB := f.Secret(&c.IGDBSecret, "igdb-client-secret", "Twitch client secret for IGDB game metadata")
@@ -184,7 +186,7 @@ func (c serveConfig) settings(store *settings.Store) map[string]any {
 		"path_map": c.PathMap, "launcher": c.Launcher, "steam_cmd": c.SteamCmd, "agent_socket": c.AgentSocket,
 		"confirm_cmd": c.ConfirmCmd, "confirm_delay": c.ConfirmDelay.String(), "allow_cidr": c.AllowCIDR,
 		"allow_any": c.AllowAny, "mdns": c.MDNS, "sunshine_state": c.SunshineState, "sunshine_config": c.SunshineConfig, "sunshine_dir": c.SunshineDir, "sunshine_restart_cmd": c.SunshineRestart, "tls_from_sunshine": c.TLSFromSunshine, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp, "ready_timeout": c.ReadyTimeout.String(), "hide_idle_cursor": c.HideCursor.String(),
-		"steam_launch_args": c.SteamLaunchArgs, "steam_library_install": c.SteamLibInstall, "steam_uninstall": c.SteamUninstall, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
+		"steam_launch_args": c.SteamLaunchArgs, "steam_unity_resolution": c.SteamUnityRes, "steam_library_install": c.SteamLibInstall, "steam_uninstall": c.SteamUninstall, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
 		"igdb":           set(store.Get().IGDBClientID),
 		"artwork_prefer": c.ArtworkPrefer, "language": c.Language, "web": c.Web, "log_file": c.LogFile, "mcp": c.MCP, "mcp_listen": c.MCPListen,
 	}
@@ -268,21 +270,22 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 			return err
 		}
 		st, err = steam.New(steam.Config{
-			Root:           steamRoot,
-			PathMap:        pm,
-			WebAPIKey:      cfg.SteamAPIKey,
-			SteamID64:      cfg.SteamID,
-			Launcher:       launcher,
-			Events:         broker,
-			Log:            log,
-			ClientCmd:      cfg.SteamCmd,
-			LaunchArgs:     cfg.SteamLaunchArgs,
-			LibraryInstall: cfg.SteamLibInstall,
-			Uninstall:      cfg.SteamUninstall,
-			RestartCmd:     cfg.SteamRestartCmd,
-			AckTimeout:     ackTimeout(cfg.SteamAckTimeout),
-			Cache:          webCache,
-			Language:       cfg.Language,
+			Root:            steamRoot,
+			PathMap:         pm,
+			WebAPIKey:       cfg.SteamAPIKey,
+			SteamID64:       cfg.SteamID,
+			Launcher:        launcher,
+			Events:          broker,
+			Log:             log,
+			ClientCmd:       cfg.SteamCmd,
+			LaunchArgs:      cfg.SteamLaunchArgs,
+			UnityResolution: cfg.SteamUnityRes,
+			LibraryInstall:  cfg.SteamLibInstall,
+			Uninstall:       cfg.SteamUninstall,
+			RestartCmd:      cfg.SteamRestartCmd,
+			AckTimeout:      ackTimeout(cfg.SteamAckTimeout),
+			Cache:           webCache,
+			Language:        cfg.Language,
 		})
 		if err != nil {
 			return err

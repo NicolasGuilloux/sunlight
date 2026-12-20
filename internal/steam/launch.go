@@ -19,7 +19,9 @@ import (
 // Steam starts the game itself, so the game does not inherit the runner's
 // environment: the Sunshine stream parameters can only reach it through the
 // launch arguments. Whether a game starts fullscreen is the game's own
-// setting; Steam has no generic switch for it.
+// setting; Steam has no generic switch for it. Unity games have one, and a
+// resolution switch over the one saved in their preferences: with
+// Config.UnityResolution, a Unity game (IsUnityGame) gets the stream's.
 func (s *Provider) LaunchPlan(ctx context.Context, id string, env provider.SunshineEnv) (provider.LaunchPlan, error) {
 	appid, err := parseAppID(id)
 	if err != nil {
@@ -34,16 +36,22 @@ func (s *Provider) LaunchPlan(ctx context.Context, id string, env provider.Sunsh
 		return provider.LaunchPlan{}, provider.ErrBusy
 	}
 	appStr := strconv.FormatUint(uint64(appid), 10)
+	installDir := ""
+	if a.Manifest.InstallDir != "" {
+		installDir = filepath.Join(a.Manifest.Library, "steamapps", "common", a.Manifest.InstallDir)
+	}
 	cmd := []string{s.cfg.ClientCmd}
 	args := provider.ExpandArgs(s.cfg.LaunchArgs, env, map[string]string{"appid": appStr})
+	if s.cfg.UnityResolution {
+		if unity := unityScreenArgs(env, args); unity != nil && IsUnityGame(installDir) {
+			s.cfg.Log.Info("unity game: launching at the stream resolution", "appid", appid, "width", env.Width, "height", env.Height)
+			args = append(args, unity...)
+		}
+	}
 	if len(args) == 0 {
 		cmd = append(cmd, "steam://rungameid/"+appStr)
 	} else {
 		cmd = append(append(cmd, "-applaunch", appStr), args...)
-	}
-	installDir := ""
-	if a.Manifest.InstallDir != "" {
-		installDir = filepath.Join(a.Manifest.Library, "steamapps", "common", a.Manifest.InstallDir)
 	}
 	watch := provider.Watch{
 		Kind:         provider.WatchSteam,
