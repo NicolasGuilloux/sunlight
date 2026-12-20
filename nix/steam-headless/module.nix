@@ -4,6 +4,10 @@
 # ~/.config/sunlight, and Moonshine starts games through the "Sunlight"
 # Sunshine app. ENABLE_SUNLIGHT toggles it at run time.
 #
+# mDNS: when the host's D-Bus directory is mounted at /run/host-dbus and
+# avahi is on it, Sunlight publishes through that avahi, via a root relay
+# (supervisord program `sunlight-avahi-relay`, see `hostAvahiRelay`).
+#
 # It only uses the extension points of that image: container.*,
 # supervisor.programs, steamHeadless.sunshine.apps, steamHeadless.webUi.tabs
 # and /usr/bin/sunshine-restart.
@@ -39,6 +43,32 @@ let
   }
   // cfg.sunshineApp.extraFields;
 
+  # The host's dbus-daemon drops clients whose uid has no account on the host
+  # (on TrueNAS, the desktop user's uid 1000): xdg-dbus-proxy connects as
+  # root, which every host knows, and passes on only the Avahi calls that
+  # publish a service. Sunlight authenticates with EXTERNAL without an
+  # identity, so the bus takes the relay's credentials.
+  hostBus = "/run/host-dbus/system_bus_socket";
+  relayDir = "/run/sunlight-avahi";
+  relaySocket = "${relayDir}/bus";
+  avahi = "org.freedesktop.Avahi";
+  relayRules = [
+    "--call=${avahi}=${avahi}.Server.GetVersionString@/"
+    "--call=${avahi}=${avahi}.Server.EntryGroupNew@/"
+    "--call=${avahi}=${avahi}.Server.GetAlternativeServiceName@/"
+    "--call=${avahi}=${avahi}.EntryGroup.*@/*"
+    "--broadcast=${avahi}=${avahi}.EntryGroup.StateChanged@/*"
+  ];
+  relayScript = pkgs.writeText "start-sunlight-avahi-relay.sh" ''
+    #!/usr/bin/env bash
+    set -e
+    mkdir -p -m 0755 ${relayDir}
+    rm -f ${relaySocket}
+    # The desktop user connects to the socket: it must be writable by all
+    umask 000
+    exec ${pkgs.xdg-dbus-proxy}/bin/xdg-dbus-proxy unix:path=${hostBus} ${relaySocket} --filter ${lib.escapeShellArgs relayRules}
+  '';
+
   flag =
     name: value:
     "--${name}=${if builtins.isBool value then lib.boolToString value else toString value}";
@@ -68,9 +98,19 @@ let
     fi
 
     # mDNS through the avahi of the host when its D-Bus directory is mounted
-    # at /run/host-dbus (the container's own D-Bus has no avahi)
-    if [ -z "''${DBUS_SYSTEM_BUS_ADDRESS:-}" ] && [ -S /run/host-dbus/system_bus_socket ]; then
-        export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host-dbus/system_bus_socket
+    # at /run/host-dbus (the container's own D-Bus has no avahi): through the
+    # relay when 91-configure_sunlight started it (it creates ${relayDir}),
+    # else directly
+    if [ -z "''${DBUS_SYSTEM_BUS_ADDRESS:-}" ]; then
+        if [ -d ${relayDir} ]; then
+            for _ in $(seq 1 20); do
+                [ -S ${relaySocket} ] && break
+                sleep 0.5
+            done
+            export DBUS_SYSTEM_BUS_ADDRESS=unix:path=${relaySocket}
+        elif [ -S ${hostBus} ]; then
+            export DBUS_SYSTEM_BUS_ADDRESS=unix:path=${hostBus}
+        fi
     fi
 
     # Sunlight serves Sunshine's certificate (Sunshine pairing) when it can
@@ -152,6 +192,20 @@ in
       };
     };
 
+    hostAvahiRelay = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        When the host's D-Bus directory is mounted at /run/host-dbus
+        (`-v /run/dbus:/run/host-dbus:ro`) and avahi is on that bus, relay it
+        to Sunlight with a root supervisord program (`sunlight-avahi-relay`,
+        xdg-dbus-proxy limited to the Avahi calls that publish a service).
+        The host's D-Bus refuses users it does not know, such as the desktop
+        user (uid 1000) on TrueNAS. With false, Sunlight connects to
+        /run/host-dbus directly.
+      '';
+    };
+
     webUiTab = mkOption {
       type = types.bool;
       default = true;
@@ -207,6 +261,30 @@ in
       };
       # Read by the init script, to add the app to existing homes
       "/templates/sunlight/sunshine-app.json".text = builtins.toJSON sunshineApp;
+    }
+    // lib.optionalAttrs cfg.hostAvahiRelay {
+      "/usr/bin/start-sunlight-avahi-relay.sh" = {
+        source = relayScript;
+        mode = "0755";
+      };
+    };
+
+    # Started by the init script when the host's avahi is reachable
+    supervisor.programs.sunlight-avahi-relay = lib.mkIf cfg.hostAvahiRelay {
+      priority = 54;
+      autostart = false;
+      autorestart = true;
+      user = "root";
+      directory = "/";
+      command = "/usr/bin/start-sunlight-avahi-relay.sh";
+      environment = ''HOME="/root",USER="root"'';
+      stopsignal = "TERM";
+      stdout_logfile = "/var/log/supervisor/sunlight-avahi-relay.log";
+      stdout_logfile_maxbytes = "10MB";
+      stdout_logfile_backups = 7;
+      stderr_logfile = "/var/log/supervisor/sunlight-avahi-relay.err.log";
+      stderr_logfile_maxbytes = "10MB";
+      stderr_logfile_backups = 7;
     };
 
     supervisor.programs.sunlight = {
@@ -226,6 +304,9 @@ in
       stderr_logfile_backups = 7;
     };
 
-    container.initScripts."91-configure_sunlight" = ./91-configure_sunlight.sh;
+    container.initScripts."91-configure_sunlight" = pkgs.replaceVars ./91-configure_sunlight.sh {
+      inherit hostBus relayDir;
+      dbusSend = "${pkgs.dbus}/bin/dbus-send";
+    };
   };
 }

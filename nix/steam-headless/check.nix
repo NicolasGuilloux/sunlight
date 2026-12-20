@@ -65,6 +65,7 @@ let
       inherit (config.steamHeadless.sunshine) apps;
       inherit (config.steamHeadless.webUi) tabs;
       supervisor = config.supervisor.programs.sunlight;
+      relay = config.supervisor.programs.sunlight-avahi-relay;
       app = config.container.files."/templates/sunlight/sunshine-app.json".text;
     }
   );
@@ -72,11 +73,16 @@ in
 pkgs.runCommand "sunlight-steam-headless-module-check" { nativeBuildInputs = [ pkgs.jq ]; } ''
   bash -n ${config.container.files."/usr/bin/start-sunlight.sh".source}
   bash -n ${config.container.initScripts."91-configure_sunlight"}
+  bash -n ${config.container.files."/usr/bin/start-sunlight-avahi-relay.sh".source}
+  grep -q -- '--call=org.freedesktop.Avahi=org.freedesktop.Avahi.Server.EntryGroupNew@/' ${
+    config.container.files."/usr/bin/start-sunlight-avahi-relay.sh".source
+  }
   grep -q -- '--sunshine-restart-cmd=/usr/bin/sunshine-restart' ${
     config.container.files."/usr/bin/start-sunlight.sh".source
   }
   grep -q -- '--language=fr' ${config.container.files."/usr/bin/start-sunlight.sh".source}
   jq -e '.apps[0].name == "Sunlight" and .apps[0]."image-path" == "steam.png"
-    and .tabs.sunlight.port == 47902 and .environment.ENABLE_SUNLIGHT == "true"' ${rendered} >/dev/null
+    and .tabs.sunlight.port == 47902 and .environment.ENABLE_SUNLIGHT == "true"
+    and .relay.user == "root" and .relay.autostart == false' ${rendered} >/dev/null
   cp ${rendered} $out
 ''

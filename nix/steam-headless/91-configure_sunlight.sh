@@ -1,8 +1,26 @@
 print_header "Configure Sunlight"
 
+# mDNS relay to the host's avahi (sunlight-avahi-relay): Sunlight's start
+# script uses it when @relayDir@ exists. Decided again at every start.
+relay_ini=/etc/supervisor.d/sunlight-avahi-relay.ini
+rm -rf @relayDir@
+[ -f "${relay_ini:?}" ] && sed -i 's|^autostart.*=.*$|autostart=false|' "${relay_ini:?}"
+
 if [ "${ENABLE_SUNLIGHT:-}" = "true" ] && [ "${MODE}" != "s" ] && [ "${MODE}" != "secondary" ]; then
     print_step_header "Enable Sunlight service"
     sed -i 's|^autostart.*=.*$|autostart=true|' /etc/supervisor.d/sunlight.ini
+
+    if [ -f "${relay_ini:?}" ] && [ -S @hostBus@ ]; then
+        if timeout 10 @dbusSend@ --bus=unix:path=@hostBus@ --print-reply --reply-timeout=5000 \
+            --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner string:org.freedesktop.Avahi 2>/dev/null |
+            grep -q 'boolean true'; then
+            print_step_header "Enable the relay to the host's avahi (mDNS)"
+            mkdir -p -m 0755 @relayDir@
+            sed -i 's|^autostart.*=.*$|autostart=true|' "${relay_ini:?}"
+        else
+            print_step_header "No avahi on the host's D-Bus (@hostBus@): Sunlight answers mDNS itself"
+        fi
+    fi
 
     # Homes created before Sunlight was enabled: add its app to Sunshine's
     # apps (new homes get it from /templates/sunshine/apps.json). An app of
