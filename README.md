@@ -260,6 +260,8 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--steam-launch-args` | | Arguments added to every Steam launch (`steam -applaunch <appid> <args>`). Placeholders `{width}`, `{height}`, `{fps}`, `{hdr}` (0/1), `{resolution}` (`WxH`), `{appid}` from the stream; a `-flag {value}` pair is dropped when the value is unknown. Game-specific, so rarely useful for every game. |
 | `--steam-engine-resolution` | `all` | Start the Steam games made with these engines at the stream resolution, with the engine's own arguments after `--steam-launch-args` (see [Game resolution](#game-resolution)): `all`, `none`, or a list of `unity`, `unreal`, `source`, `godot`. The others keep the resolution they saved. |
 | `--steam-unity-resolution` | `true` | `false` leaves Unity out of `--steam-engine-resolution`. |
+| `--steam-gamescope` | `false` | Linux: run the Steam games launched during a stream inside gamescope at the stream resolution and frame rate (see [Gamescope](#gamescope)). Needs the Steam client started with `STEAM_GAME_LAUNCH_SHELL`. |
+| `--steam-gamescope-cmd` | `gamescope -W {width} -H {height} -w {width} -h {height} -r {fps} -f` | The gamescope command of `--steam-gamescope`, with the placeholders of `--steam-launch-args`. |
 | `--agent-socket` | `/run/sunlight/agent.sock` in Docker | Agent socket for `agent` / `auto`. |
 | `--confirm-cmd`, `--confirm-delay` | none, 3s | Shell command run after an install/uninstall URI, to accept the client dialog (see below). Gets `SUNLIGHT_STEAM_URI`, `SUNLIGHT_ACTION`, `SUNLIGHT_APPID`. With the agent, set it on the agent side. |
 | `--allow-cidr` | | Extra networks allowed besides the LAN, for example `100.64.0.0/10` for Tailscale. |
@@ -336,6 +338,20 @@ steam -applaunch <appid> [--steam-launch-args] <engine arguments>
 - When `--steam-launch-args` already sets the size with the engine's arguments (`-screen-width`/`-screen-height`, `ResX=`/`ResY=`, `-w`/`-h`/`-width`/`-height`, `--resolution`), Sunlight adds nothing. Games of other engines (CryEngine, id Tech, in-house engines...) are launched as before (`steam://rungameid/<appid>` without launch arguments).
 - Sunlight logs `launching at the stream resolution` with the engine it found.
 - `--steam-engine-resolution=none` (`SUNLIGHT_STEAM_ENGINE_RESOLUTION=none`, `settings.steam-engine-resolution = "none"` in the Nix modules) turns it off; `unity,source` limits it to these engines. `--steam-unity-resolution=false` (`settings.steam-unity-resolution = false`) leaves Unity out.
+
+### Gamescope
+
+For every engine, `--steam-gamescope` (Linux, off by default) runs the Steam games that Sunlight launches during a stream inside [gamescope](https://github.com/ValveSoftware/gamescope), nested in the desktop: a full screen gamescope window at the stream resolution and frame rate, in which the game sees a screen of exactly that size. A game that opens a smaller window, or keeps another resolution, is scaled to the stream.
+
+```sh
+gamescope -W <W> -H <H> -w <W> -h <H> -r <FPS> -f -- <the game's launch command>
+```
+
+- **How:** Steam starts games itself, and has no setting to wrap all of them. The Linux client runs each game's launch command with `/bin/sh -c "<command>"`, or, when it was started with the environment variable `STEAM_GAME_LAUNCH_SHELL`, with `$STEAM_GAME_LAUNCH_SHELL "<command>"` (a variable of the client, not documented by Valve: seen in client 1797451042, December 2026). Point it to a script running `sunlight steam-launch-shell "$@"`: for each launch it asks the server (control socket) whether the game is one Sunlight is launching with gamescope, and runs the command in gamescope if so; any other launch, or a server that does not answer within 3 s, runs as with `/bin/sh -c`.
+- The client reads the variable when it starts: restart it after setting it. Sunlight logs a warning at launch when the running client does not have it (the game then runs without gamescope).
+- In the Nix edition of steam-headless, `steamHeadless.sunlight.gamescope.enable = true` does all of it: gamescope in the image, `STEAM_GAME_LAUNCH_SHELL` in the container environment, `--steam-gamescope`. The launch shell runs in the Steam client's own namespace, where the container's `XDG_RUNTIME_DIR` does not exist: it then gives gamescope a private one.
+- `--steam-gamescope-cmd` changes the command (`gamescope -W {width} -H {height} -w {width} -h {height} -r {fps} -f` by default, same placeholders as `--steam-launch-args`).
+- Without the stream resolution (a launch outside Sunshine), the game runs without gamescope. The engine arguments above still apply inside gamescope.
 
 ### Game ready
 

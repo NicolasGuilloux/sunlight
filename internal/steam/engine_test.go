@@ -219,3 +219,30 @@ func TestLaunchPlanEngines(t *testing.T) {
 		t.Errorf("no engine: command %q", got)
 	}
 }
+
+// With Config.Gamescope, a launch during a stream gets the expanded command
+// as its wrapper; without a stream, or without the option, none.
+func TestLaunchPlanGamescope(t *testing.T) {
+	s, _, _ := newTestProvider(t, false)
+	ctx := context.Background()
+	env := provider.SunshineEnv{Width: 2532, Height: 1170, FPS: 60}
+	plan, err := s.LaunchPlan(ctx, "570", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Wrapper != nil {
+		t.Errorf("option off: wrapper %q", plan.Wrapper)
+	}
+	s.cfg.Gamescope = "gamescope -W {width} -H {height} -r {fps} -f"
+	plan, _ = s.LaunchPlan(ctx, "570", env)
+	if want := []string{"gamescope", "-W", "2532", "-H", "1170", "-r", "60", "-f"}; !reflect.DeepEqual(plan.Wrapper, want) {
+		t.Errorf("wrapper %q, want %q", plan.Wrapper, want)
+	}
+	if len(plan.Command) != 2 || plan.Command[1] != "steam://rungameid/570" {
+		t.Errorf("command %q: the wrapper does not change it", plan.Command)
+	}
+	plan, _ = s.LaunchPlan(ctx, "570", provider.SunshineEnv{})
+	if plan.Wrapper != nil {
+		t.Errorf("without a stream: wrapper %q", plan.Wrapper)
+	}
+}

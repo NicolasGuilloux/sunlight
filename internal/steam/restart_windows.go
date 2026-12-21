@@ -11,6 +11,9 @@ import (
 // where the client's console log was not checked.
 var clientSince = func(string) time.Time { return time.Time{} }
 
+// clientLaunchShell: STEAM_GAME_LAUNCH_SHELL is a Linux client variable.
+var clientLaunchShell = func() (string, bool) { return "", false }
+
 // killClient ends the client process (Windows has no polite signal).
 var killClient = func(pid int, _ bool) {
 	if p, err := os.FindProcess(pid); err == nil {

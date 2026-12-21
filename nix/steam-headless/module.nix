@@ -124,6 +124,13 @@ let
 
     exec ${exe} serve ${lib.escapeShellArgs serveArgs}
   '';
+
+  # STEAM_GAME_LAUNCH_SHELL of the Steam client (gamescope): it runs it with
+  # each game's launch command, in its own namespace (/nix and /run are
+  # there, not the container's /tmp)
+  launchShell = pkgs.writeShellScript "sunlight-steam-launch-shell" ''
+    exec ${exe} steam-launch-shell "$@"
+  '';
 in
 {
   options.steamHeadless.sunlight = {
@@ -222,13 +229,39 @@ in
       default = 47902;
       description = "Port of the web UI server that relays Sunlight's web UI (see `webUiTab`).";
     };
+
+    gamescope = {
+      enable = lib.mkEnableOption ''
+        gamescope for the Steam games Sunlight launches during a stream
+        (`--steam-gamescope`): the game runs in a gamescope window at the
+        stream resolution and frame rate. Adds gamescope to the image and
+        starts the Steam client with STEAM_GAME_LAUNCH_SHELL set to
+        `sunlight steam-launch-shell`, which runs every game launch command
+        of the client (inside gamescope only for Sunlight's launches)
+      '';
+      package = mkOption {
+        type = types.package;
+        default = pkgs.gamescope;
+        defaultText = lib.literalExpression "pkgs.gamescope";
+        description = "The gamescope package (on the PATH of the Steam client as `gamescope`).";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
     container.environment.ENABLE_SUNLIGHT = lib.mkDefault "true";
 
     # `sunlight pair approve`, `sunlight clients`, `sunlight launch`...
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [
+      cfg.package
+    ]
+    ++ lib.optional cfg.gamescope.enable cfg.gamescope.package;
+
+    steamHeadless.sunlight.settings.steam-gamescope = lib.mkIf cfg.gamescope.enable (
+      lib.mkDefault true
+    );
+    # Every process of the container, Steam included, gets it from the image
+    container.environment.STEAM_GAME_LAUNCH_SHELL = lib.mkIf cfg.gamescope.enable "${launchShell}";
 
     container.image.exposedPorts = [
       "${toString cfg.port}/tcp"

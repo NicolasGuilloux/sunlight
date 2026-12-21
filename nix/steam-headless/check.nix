@@ -42,21 +42,25 @@ let
     };
   };
 
-  eval = lib.evalModules {
-    modules = [
-      module
-      steamHeadlessOptions
-      {
-        _module.args.pkgs = pkgs;
-        steamHeadless.sunlight = {
-          enable = true;
-          settings.language = "fr";
-          sunshineApp.extraFields.image-path = "steam.png";
-        };
-      }
-    ];
-  };
-  inherit (eval) config;
+  evalWith =
+    sunlight:
+    lib.evalModules {
+      modules = [
+        module
+        steamHeadlessOptions
+        {
+          _module.args.pkgs = pkgs;
+          steamHeadless.sunlight = {
+            enable = true;
+            settings.language = "fr";
+            sunshineApp.extraFields.image-path = "steam.png";
+          }
+          // sunlight;
+        }
+      ];
+    };
+  inherit (evalWith { }) config;
+  gamescope = (evalWith { gamescope.enable = true; }).config;
 
   rendered = pkgs.writeText "sunlight-steam-headless.json" (
     builtins.toJSON {
@@ -84,5 +88,17 @@ pkgs.runCommand "sunlight-steam-headless-module-check" { nativeBuildInputs = [ p
   jq -e '.apps[0].name == "Sunlight" and .apps[0]."image-path" == "steam.png"
     and .tabs.sunlight.port == 47902 and .environment.ENABLE_SUNLIGHT == "true"
     and .relay.user == "root" and .relay.autostart == false' ${rendered} >/dev/null
+  # gamescope: the client's launch shell, the flag and the package
+  shell=${gamescope.container.environment.STEAM_GAME_LAUNCH_SHELL}
+  bash -n "$shell"
+  grep -q 'steam-launch-shell "\$@"' "$shell"
+  grep -q -- '--steam-gamescope=true' ${gamescope.container.files."/usr/bin/start-sunlight.sh".source}
+  [ ${
+    lib.boolToString (lib.any (p: lib.getName p == "gamescope") gamescope.environment.systemPackages)
+  } = true ]
+  [ ${lib.boolToString (!(config.container.environment ? STEAM_GAME_LAUNCH_SHELL))} = true ]
+  if grep -q -- '--steam-gamescope' ${
+    config.container.files."/usr/bin/start-sunlight.sh".source
+  }; then exit 1; fi
   cp ${rendered} $out
 ''

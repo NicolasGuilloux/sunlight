@@ -26,6 +26,26 @@ var clientProcess = func(string) int {
 	return pid
 }
 
+// clientLaunchShell is the STEAM_GAME_LAUNCH_SHELL of the running Steam
+// client; known is false when no client process is visible here (none
+// runs, or it lives in another PID namespace).
+var clientLaunchShell = func() (shell string, known bool) {
+	pid := clientPID()
+	if pid <= 0 {
+		return "", false
+	}
+	env, err := os.ReadFile(filepath.Join(procDir, strconv.Itoa(pid), "environ"))
+	if err != nil {
+		return "", false
+	}
+	for _, kv := range bytes.Split(env, []byte{0}) {
+		if v, ok := bytes.CutPrefix(kv, []byte("STEAM_GAME_LAUNCH_SHELL=")); ok {
+			return string(v), true
+		}
+	}
+	return "", true
+}
+
 // clientSince is when the running Steam client started (when it wrote
 // steam.pid), zero when none runs. Only Linux clients log the launch
 // commands where the runner checks them (Watch.AckLog).

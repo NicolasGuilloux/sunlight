@@ -32,6 +32,8 @@ Usage:
   sunlight launch [<provider> <id>]   start a game and wait for it (Sunshine app command);
                                       without arguments, the game queued from Moonshine
   sunlight stop [<provider> <id>]     stop a game started by launch (Sunshine undo command)
+  sunlight steam-launch-shell <cmd>   shell of the Steam client's game launches (STEAM_GAME_LAUNCH_SHELL),
+                                      runs the game in gamescope with --steam-gamescope
   sunlight service install [flags]    run at logon as this user (systemd user unit / Windows task)
   sunlight service uninstall|status
   sunlight web reset-password         print a new random password for the web UI
@@ -64,6 +66,8 @@ func main() {
 		err = runLaunch(args)
 	case "stop":
 		err = runStop(args)
+	case "steam-launch-shell":
+		err = runSteamLaunchShell(args)
 	case "service":
 		err = runServiceCmd(args)
 	case "web":

@@ -440,9 +440,25 @@ func (m *Manager) handle(ctx context.Context, c *conn) {
 		m.handleLaunch(ctx, c, msg)
 	case MsgStop:
 		m.handleStop(ctx, c, msg)
+	case MsgWrapper:
+		c.send(Message{Type: MsgOK, Command: m.wrapper(msg.Provider, msg.ID)})
 	default:
 		c.send(Message{Type: MsgError, Code: CodeBadRequest, Error: "unknown request " + msg.Type})
 	}
+}
+
+// wrapper is the LaunchPlan.Wrapper of the session of providerID/id that a
+// runner follows, nil when there is none.
+func (m *Manager) wrapper(providerID, id string) []string {
+	m.init()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sessions {
+		if s.Provider == providerID && s.GameID == id && s.runner != nil {
+			return s.plan.Wrapper
+		}
+	}
+	return nil
 }
 
 func sendErr(c *conn, err error) {

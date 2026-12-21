@@ -29,7 +29,11 @@ type LaunchPlan struct {
 	// StopCommand is run when a WatchHold session ends (stop requested or
 	// stream over), without waiting for it to exit.
 	StopCommand []string `json:"stop_command,omitempty"`
-	Watch       Watch    `json:"watch"`
+	// Wrapper is a command the game itself runs inside (gamescope), when
+	// the store client starts the game: the client's launch shell (`sunlight
+	// steam-launch-shell`) asks the server for it while the session lives.
+	Wrapper []string `json:"wrapper,omitempty"`
+	Watch   Watch    `json:"watch"`
 	// Ready says when the game counts as shown on the display (event
 	// game.ready). The zero value uses the default probe (fullscreen).
 	Ready ReadyConfig `json:"ready,omitzero"`

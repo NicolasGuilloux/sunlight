@@ -56,6 +56,15 @@ func (s *Provider) LaunchPlan(ctx context.Context, id string, env provider.Sunsh
 	} else {
 		cmd = append(append(cmd, "-applaunch", appStr), args...)
 	}
+	var wrapper []string
+	if s.cfg.Gamescope != "" && env.Width > 0 && env.Height > 0 {
+		wrapper = provider.ExpandArgs(s.cfg.Gamescope, env, map[string]string{"appid": appStr})
+		if shell, known := clientLaunchShell(); known && shell == "" {
+			s.cfg.Log.Warn("gamescope: the Steam client was started without STEAM_GAME_LAUNCH_SHELL, the game runs without gamescope", "appid", appid)
+		} else {
+			s.cfg.Log.Info("launching in gamescope", "appid", appid, "command", wrapper)
+		}
+	}
 	watch := provider.Watch{
 		Kind:         provider.WatchSteam,
 		SteamAppID:   appid,
@@ -70,8 +79,9 @@ func (s *Provider) LaunchPlan(ctx context.Context, id string, env provider.Sunsh
 		Command:  cmd,
 		// `steam` becomes the client when none is running: never tie it to
 		// the runner's lifetime.
-		Detach: true,
-		Watch:  watch,
+		Detach:  true,
+		Wrapper: wrapper,
+		Watch:   watch,
 	}, nil
 }
 

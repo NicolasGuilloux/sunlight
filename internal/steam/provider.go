@@ -52,6 +52,12 @@ type Config struct {
 	// --resolution WxH), after LaunchArgs unless they set the size
 	// themselves.
 	ResolutionEngines []Engine
+	// Gamescope, when set, is the command (template of provider.ExpandArgs)
+	// that games launched during a stream run inside, e.g. "gamescope -W
+	// {width} -H {height} -f": LaunchPlan.Wrapper. The client must run its
+	// launch commands through `sunlight steam-launch-shell`
+	// (STEAM_GAME_LAUNCH_SHELL).
+	Gamescope string
 	// StartTimeout is how long a launch waits for the game processes.
 	StartTimeout time.Duration
 	// AckTimeout is how long a launch waits for the running client to log

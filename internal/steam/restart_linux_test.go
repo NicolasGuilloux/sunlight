@@ -43,3 +43,31 @@ func TestRunningGameAndClientProcess(t *testing.T) {
 		t.Errorf("client %d for a dead pid", p)
 	}
 }
+
+// The launch shell of the client is read from its environment
+// (STEAM_GAME_LAUNCH_SHELL, --steam-gamescope).
+func TestClientLaunchShell(t *testing.T) {
+	dir := t.TempDir()
+	orig := procDir
+	procDir = dir
+	t.Cleanup(func() { procDir = orig })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, known := clientLaunchShell(); known {
+		t.Error("known without steam.pid")
+	}
+	os.MkdirAll(filepath.Join(home, ".steam"), 0o755)
+	os.WriteFile(filepath.Join(home, ".steam", "steam.pid"), []byte("10\n"), 0o644)
+	if _, known := clientLaunchShell(); known {
+		t.Error("known without the client process (sidecar)")
+	}
+	os.MkdirAll(filepath.Join(dir, "10"), 0o755)
+	os.WriteFile(filepath.Join(dir, "10", "environ"), []byte("HOME=/home/u\x00DISPLAY=:0\x00"), 0o644)
+	if shell, known := clientLaunchShell(); !known || shell != "" {
+		t.Errorf("shell %q, known %v; want none, known", shell, known)
+	}
+	os.WriteFile(filepath.Join(dir, "10", "environ"), []byte("HOME=/home/u\x00STEAM_GAME_LAUNCH_SHELL=/nix/store/x-shell\x00DISPLAY=:0\x00"), 0o644)
+	if shell, known := clientLaunchShell(); !known || shell != "/nix/store/x-shell" {
+		t.Errorf("shell %q, known %v", shell, known)
+	}
+}

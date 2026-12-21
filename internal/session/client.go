@@ -35,6 +35,30 @@ func remote(m Message) error {
 	return fmt.Errorf("unexpected reply %q", m.Type)
 }
 
+// Wrapper asks the server for the command the game providerID/id runs
+// inside (LaunchPlan.Wrapper of its live session); nil when it has none.
+func (c Client) Wrapper(ctx context.Context, providerID, id string) ([]string, error) {
+	cn, err := c.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cn.Close()
+	if d, ok := ctx.Deadline(); ok {
+		cn.c.SetDeadline(d)
+	}
+	if err := cn.send(Message{Type: MsgWrapper, Provider: providerID, ID: id}); err != nil {
+		return nil, err
+	}
+	m, err := cn.recv()
+	if err != nil {
+		return nil, fmt.Errorf("no answer from the sunlight server: %w", err)
+	}
+	if m.Type != MsgOK {
+		return nil, remote(m)
+	}
+	return m.Command, nil
+}
+
 // Launch asks the server for the plan of providerID/id (both empty: the
 // launch queued from Moonshine), runs it and reports to the server. It
 // returns when the game has ended. Cancelling ctx (Sunshine terminating the
