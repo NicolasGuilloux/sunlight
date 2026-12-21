@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/NicolasGuilloux/sunlight/internal/steam"
 )
 
 func TestHoistFlags(t *testing.T) {
@@ -41,5 +43,29 @@ func TestEnvFlags(t *testing.T) {
 	}
 	if cfg.SteamID != "765" || cfg.SteamAPIKey != "SECRET" || cfg.Listen != ":1234" || !cfg.MDNS {
 		t.Errorf("cfg = %+v", cfg)
+	}
+}
+
+func TestEngineResolutionFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want []steam.Engine
+	}{
+		{nil, steam.Engines},
+		{[]string{"--steam-unity-resolution=false"}, []steam.Engine{steam.EngineUnreal, steam.EngineSource, steam.EngineGodot}},
+		{[]string{"--steam-engine-resolution=source,unity"}, []steam.Engine{steam.EngineSource, steam.EngineUnity}},
+		{[]string{"--steam-engine-resolution=unity", "--steam-unity-resolution=false"}, []steam.Engine{}},
+		{[]string{"--steam-engine-resolution=none"}, []steam.Engine{}},
+	} {
+		cfg, err := parseServe(tc.args)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.args, err)
+		}
+		if !reflect.DeepEqual(cfg.SteamResEngines, tc.want) {
+			t.Errorf("%q: engines %q, want %q", tc.args, cfg.SteamResEngines, tc.want)
+		}
+	}
+	if _, err := parseServe([]string{"--steam-engine-resolution=cryengine"}); err == nil {
+		t.Error("unknown engine accepted")
 	}
 }

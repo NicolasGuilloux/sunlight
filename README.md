@@ -258,7 +258,8 @@ Every flag has an environment variable: `--steam-api-key` is `SUNLIGHT_STEAM_API
 | `--steam-restart-cmd` | | Shell command that restarts the Steam client for `--steam-library-install manifest`. Default: `steam -shutdown`, wait for the client to come back (steam-headless' supervisor restarts it), else start `steam -silent`. |
 | `--steam-uninstall` | `auto` | How a Steam uninstall, and the cancel of a download, happens. `dialog`: `steam://uninstall`, Steam asks for a confirmation on the PC. `restart` (see [Uninstalling without Steam's dialog](#uninstalling-without-steams-dialog)): Sunlight removes the game's manifest and folders while it restarts the Steam client, once no game or stream runs; no dialog. `auto`: `restart` with `--steam-library-install manifest` and no `--steam-restart-cmd`, else `dialog`. |
 | `--steam-launch-args` | | Arguments added to every Steam launch (`steam -applaunch <appid> <args>`). Placeholders `{width}`, `{height}`, `{fps}`, `{hdr}` (0/1), `{resolution}` (`WxH`), `{appid}` from the stream; a `-flag {value}` pair is dropped when the value is unknown. Game-specific, so rarely useful for every game. |
-| `--steam-unity-resolution` | `true` | Start Steam games made with Unity at the stream resolution: `-screen-width <W> -screen-height <H>` after `--steam-launch-args` (see [Unity games](#unity-games)). `false` leaves them on the resolution they saved. |
+| `--steam-engine-resolution` | `all` | Start the Steam games made with these engines at the stream resolution, with the engine's own arguments after `--steam-launch-args` (see [Game resolution](#game-resolution)): `all`, `none`, or a list of `unity`, `unreal`, `source`, `godot`. The others keep the resolution they saved. |
+| `--steam-unity-resolution` | `true` | `false` leaves Unity out of `--steam-engine-resolution`. |
 | `--agent-socket` | `/run/sunlight/agent.sock` in Docker | Agent socket for `agent` / `auto`. |
 | `--confirm-cmd`, `--confirm-delay` | none, 3s | Shell command run after an install/uninstall URI, to accept the client dialog (see below). Gets `SUNLIGHT_STEAM_URI`, `SUNLIGHT_ACTION`, `SUNLIGHT_APPID`. With the agent, set it on the agent side. |
 | `--allow-cidr` | | Extra networks allowed besides the LAN, for example `100.64.0.0/10` for Tailscale. |
@@ -314,20 +315,27 @@ When the `Sunlight` app is missing from Sunshine (or runs another command), laun
 
 How a Steam game is followed: `steam steam://rungameid/<appid>` returns at once, so the runner waits (up to 3 minutes) for the game processes. On Linux these are Steam's `reaper SteamLaunch AppId=<appid>` and its descendants, plus any process with `SteamAppId=<appid>` in its environment; on Windows, the registry value `HKCU\Software\Valve\Steam\Apps\<appid>\Running` and the processes whose executable is in the install folder. If the game is already running, the runner attaches to it. Stopping sends SIGTERM (Windows: `taskkill`, which closes the windows), then kills after 10 s. Whether a game starts fullscreen is the game's own setting; Steam has no generic switch.
 
-### Unity games
+### Game resolution
 
-Unity games keep the resolution of their last run in their preferences (on Linux `~/.config/unity3d/<company>/<game>/prefs`, `Screenmanager Resolution Width/Height`), whatever the size of the desktop. Hollow Knight: Silksong, for example, opens a window as large as the desktop but renders in 2560x1080 when the client streams 2560x1440. With `--steam-unity-resolution` (on by default), Sunlight starts the Steam games it recognizes as Unity games with the Unity player options that override these preferences:
+Many games keep the resolution of their last run in their settings, whatever the size of the desktop. Hollow Knight: Silksong (Unity), for example, opens a window as large as the desktop but renders in 2560x1080 when the client streams 2560x1440. Some engines have launch arguments that override the saved resolution. With `--steam-engine-resolution` (`all` by default), Sunlight recognizes the engine of a Steam game from its files and starts it with these arguments:
 
 ```sh
-steam -applaunch <appid> [--steam-launch-args] -screen-width <W> -screen-height <H>
+steam -applaunch <appid> [--steam-launch-args] <engine arguments>
 ```
 
+| Engine | Arguments | Detection, in the install folder |
+|---|---|---|
+| `unity` | `-screen-width W -screen-height H` | `UnityPlayer.so` (native Linux) or `UnityPlayer.dll` (Windows, also through Proton), or a `<game>_Data` folder holding Unity's `globalgamemanagers`, `mainData` or `data.unity3d` (older players linked into the executable). At the root or one folder down. |
+| `unreal` | `-ResX=W -ResY=H` | Unreal Engine 4 and 5: `Engine/Binaries`, `<project>/Content/Paks/*.pak` or `<project>/Binaries/<platform>/*-Shipping*`. Unreal Engine 3: a `Binaries` folder next to a `<game>/CookedPC*` folder. At the root or one folder down. |
+| `source` | `-w W -h H` | Source: `<mod>/gameinfo.txt` (`tf/gameinfo.txt`). Source 2: `game/<mod>/gameinfo.gi` (`game/dota/gameinfo.gi`). |
+| `godot` | `--resolution WxH` | Godot 3 and 4: a `.pck` file starting with Godot's `GDPC` signature (the `.pck` sound banks of Wwise do not count), or an executable that ends with an embedded pack. At the root or one folder down. |
+
 - **Resolution:** `SUNSHINE_CLIENT_WIDTH` and `SUNSHINE_CLIENT_HEIGHT`, which Sunshine passes to the app's command (`sunlight launch`). When the display follows the client (steam-headless' `sunshine-set-display`), it is also the size of the desktop the game starts on. Without these variables (a launch outside a Sunshine stream), nothing is added.
-- **Detection:** a `UnityPlayer.so` (native Linux) or `UnityPlayer.dll` (Windows, also through Proton) in the install folder, or a `<game>_Data` folder holding Unity's `globalgamemanagers`, `mainData` or `data.unity3d` (older players linked into the executable), at the root of the install folder or one folder down.
-- The game gets its arguments through `steam -applaunch`, after the user's own launch options in Steam. Unity writes the resolution to the game's preferences when the game exits, so a later launch without Sunlight starts at the last stream resolution.
-- Full screen stays the game's own setting: Sunlight does not pass `-screen-fullscreen`, which made Hollow Knight: Silksong forget its saved language (language selection at every start).
-- When `--steam-launch-args` already holds `-screen-width` or `-screen-height`, Sunlight adds nothing. Other games are launched as before (`steam://rungameid/<appid>` without launch arguments).
-- `--steam-unity-resolution=false` (`SUNLIGHT_STEAM_UNITY_RESOLUTION=false`, `settings.steam-unity-resolution = false` in the Nix modules) turns it off.
+- The game gets its arguments through `steam -applaunch`, after the user's own launch options in Steam. Most games save the resolution they ran at, so a later launch without Sunlight starts at the last stream resolution.
+- Full screen stays the game's own setting: Sunlight passes no full screen argument (Unity's `-screen-fullscreen` made Hollow Knight: Silksong forget its saved language).
+- When `--steam-launch-args` already sets the size with the engine's arguments (`-screen-width`/`-screen-height`, `ResX=`/`ResY=`, `-w`/`-h`/`-width`/`-height`, `--resolution`), Sunlight adds nothing. Games of other engines (CryEngine, id Tech, in-house engines...) are launched as before (`steam://rungameid/<appid>` without launch arguments).
+- Sunlight logs `launching at the stream resolution` with the engine it found.
+- `--steam-engine-resolution=none` (`SUNLIGHT_STEAM_ENGINE_RESOLUTION=none`, `settings.steam-engine-resolution = "none"` in the Nix modules) turns it off; `unity,source` limits it to these engines. `--steam-unity-resolution=false` (`settings.steam-unity-resolution = false`) leaves Unity out.
 
 ### Game ready
 

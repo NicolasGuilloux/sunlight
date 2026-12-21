@@ -46,10 +46,12 @@ type Config struct {
 	// launch (`steam -applaunch <appid> <args>`), with the placeholders of
 	// provider.ExpandArgs, e.g. "-fullscreen -w {width} -h {height}".
 	LaunchArgs string
-	// UnityResolution adds the stream resolution to the launch arguments of
-	// Unity games (-screen-width W -screen-height H),
-	// after LaunchArgs unless they set the screen size themselves.
-	UnityResolution bool
+	// ResolutionEngines: the games of these engines (DetectEngine) get the
+	// stream resolution in their launch arguments (Unity: -screen-width W
+	// -screen-height H, Unreal: -ResX=W -ResY=H, Source: -w W -h H, Godot:
+	// --resolution WxH), after LaunchArgs unless they set the size
+	// themselves.
+	ResolutionEngines []Engine
 	// StartTimeout is how long a launch waits for the game processes.
 	StartTimeout time.Duration
 	// AckTimeout is how long a launch waits for the running client to log
