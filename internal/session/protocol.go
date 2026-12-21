@@ -46,6 +46,9 @@ const (
 	// `sunlight stop` -> server
 	MsgStop    = "stop"    // provider+id, or none for every session; also server -> runner
 	MsgStopped = "stopped" // after a local stop of an orphaned session; found
+	// `sunlight steam-launch-shell` -> server: provider+id; the answer (ok)
+	// holds the wrapper of the game's live session in command, if any
+	MsgWrapper = "wrapper"
 	// server -> client
 	MsgPlan  = "plan"  // plan (+ session id, ready_timeout_ms)
 	MsgOK    = "ok"    // request done
@@ -59,6 +62,7 @@ type Message struct {
 	ID       string               `json:"id,omitempty"`
 	Env      map[string]string    `json:"env,omitempty"`
 	Plan     *provider.LaunchPlan `json:"plan,omitempty"`
+	Command  []string             `json:"command,omitempty"`
 	Session  string               `json:"session,omitempty"`
 	PID      int                  `json:"pid,omitempty"`
 	Reason   string               `json:"reason,omitempty"`

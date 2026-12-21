@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -377,5 +378,33 @@ func TestClientWithoutServer(t *testing.T) {
 	c := Client{Socket: filepath.Join(t.TempDir(), "none.sock")}
 	if _, err := c.Launch(context.Background(), "a", "b", nil, fastRunner(&fakeFinder{})); err == nil {
 		t.Fatal("expected a connection error")
+	}
+}
+
+// The launch shell gets the wrapper of the live session of its game, and
+// nothing for another game or once the session is over.
+func TestWrapper(t *testing.T) {
+	e := newEnv(t)
+	wrapper := []string{"gamescope", "-W", "2560", "-H", "1440", "-f"}
+	e.plan.steam = &provider.LaunchPlan{Provider: "steam", GameID: "ack", Name: "Wrapped", Command: []string{"true"},
+		Wrapper: wrapper, Watch: provider.Watch{Kind: provider.WatchSteam, SteamAppID: 7}}
+	ctx := context.Background()
+	if w, err := e.client.Wrapper(ctx, "steam", "ack"); err != nil || w != nil {
+		t.Fatalf("before the launch: %q %v", w, err)
+	}
+	f := &fakeFinder{}
+	f.set(true)
+	done := e.launch(ctx, "steam", "ack", fastRunner(f))
+	e.waitEvent(t, events.GameStarted)
+	if w, err := e.client.Wrapper(ctx, "steam", "ack"); err != nil || !reflect.DeepEqual(w, wrapper) {
+		t.Errorf("wrapper %q %v, want %q", w, err, wrapper)
+	}
+	if w, _ := e.client.Wrapper(ctx, "steam", "570"); w != nil {
+		t.Errorf("another game: %q", w)
+	}
+	f.set(false)
+	wait(t, done)
+	if w, _ := e.client.Wrapper(ctx, "steam", "ack"); w != nil {
+		t.Errorf("after the end: %q", w)
 	}
 }

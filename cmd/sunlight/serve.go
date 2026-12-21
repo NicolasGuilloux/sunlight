@@ -83,22 +83,24 @@ type serveConfig struct {
 	SteamUnityRes   bool
 	// SteamResEngines: --steam-engine-resolution without Unity when
 	// --steam-unity-resolution is false
-	SteamResEngines []steam.Engine
-	SteamLibInstall string
-	SteamUninstall  string
-	SteamRestartCmd string
-	SteamAckTimeout time.Duration
-	SGDBKey         string
-	IGDBClientID    string
-	IGDBSecret      string
-	ArtworkPrefer   string
-	Language        string
-	Web             bool
-	WebPassword     string
-	HideConsole     bool
-	LogFile         string
-	MCP             bool
-	MCPListen       string
+	SteamResEngines   []steam.Engine
+	SteamGamescope    bool
+	SteamGamescopeCmd string
+	SteamLibInstall   string
+	SteamUninstall    string
+	SteamRestartCmd   string
+	SteamAckTimeout   time.Duration
+	SGDBKey           string
+	IGDBClientID      string
+	IGDBSecret        string
+	ArtworkPrefer     string
+	Language          string
+	Web               bool
+	WebPassword       string
+	HideConsole       bool
+	LogFile           string
+	MCP               bool
+	MCPListen         string
 }
 
 func parseServe(args []string) (serveConfig, error) {
@@ -140,6 +142,8 @@ func parseServe(args []string) (serveConfig, error) {
 	f.String(&c.SteamLaunchArgs, "steam-launch-args", "", "arguments added to every Steam game launch, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
 	f.String(&c.SteamEngineRes, "steam-engine-resolution", "all", "start the Steam games made with these engines at the stream resolution, over the resolution they saved: all, none, or a list of unity,unreal,source,godot")
 	f.Bool(&c.SteamUnityRes, "steam-unity-resolution", true, "false leaves Unity out of --steam-engine-resolution")
+	f.Bool(&c.SteamGamescope, "steam-gamescope", false, "run the Steam games launched during a stream inside --steam-gamescope-cmd (Linux; the Steam client must run with STEAM_GAME_LAUNCH_SHELL set to a script running `sunlight steam-launch-shell`)")
+	f.String(&c.SteamGamescopeCmd, "steam-gamescope-cmd", "gamescope -W {width} -H {height} -w {width} -h {height} -r {fps} -f", "command of --steam-gamescope, with {width} {height} {fps} {hdr} {resolution} from the Sunshine stream")
 	readSGDB := f.Secret(&c.SGDBKey, "steamgriddb-api-key", "SteamGridDB API key, enables SteamGridDB artwork for every provider")
 	f.String(&c.IGDBClientID, "igdb-client-id", "", "Twitch client id for IGDB game metadata (can also be set in the web UI)")
 	readIGDB := f.Secret(&c.IGDBSecret, "igdb-client-secret", "Twitch client secret for IGDB game metadata")
@@ -185,6 +189,15 @@ func parseServe(args []string) (serveConfig, error) {
 	return c, readSGDB()
 }
 
+// gamescope is the command of steam.Config.Gamescope: empty without
+// --steam-gamescope.
+func (c serveConfig) gamescope() string {
+	if !c.SteamGamescope {
+		return ""
+	}
+	return c.SteamGamescopeCmd
+}
+
 // settings is the configuration shown in the web UI, secrets redacted.
 // The service keys come from the settings store (flags or web UI).
 func (c serveConfig) settings(store *settings.Store) map[string]any {
@@ -200,7 +213,7 @@ func (c serveConfig) settings(store *settings.Store) map[string]any {
 		"path_map": c.PathMap, "launcher": c.Launcher, "steam_cmd": c.SteamCmd, "agent_socket": c.AgentSocket,
 		"confirm_cmd": c.ConfirmCmd, "confirm_delay": c.ConfirmDelay.String(), "allow_cidr": c.AllowCIDR,
 		"allow_any": c.AllowAny, "mdns": c.MDNS, "sunshine_state": c.SunshineState, "sunshine_config": c.SunshineConfig, "sunshine_dir": c.SunshineDir, "sunshine_restart_cmd": c.SunshineRestart, "tls_from_sunshine": c.TLSFromSunshine, "control_socket": c.ControlSocket, "sunshine_app": c.SunshineApp, "ready_timeout": c.ReadyTimeout.String(), "hide_idle_cursor": c.HideCursor.String(),
-		"steam_launch_args": c.SteamLaunchArgs, "steam_engine_resolution": c.SteamResEngines, "steam_unity_resolution": c.SteamUnityRes, "steam_library_install": c.SteamLibInstall, "steam_uninstall": c.SteamUninstall, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
+		"steam_launch_args": c.SteamLaunchArgs, "steam_engine_resolution": c.SteamResEngines, "steam_unity_resolution": c.SteamUnityRes, "steam_gamescope": c.SteamGamescope, "steam_gamescope_cmd": c.SteamGamescopeCmd, "steam_library_install": c.SteamLibInstall, "steam_uninstall": c.SteamUninstall, "steamgriddb_api_key": set(store.Get().SteamGridDBKey),
 		"igdb":           set(store.Get().IGDBClientID),
 		"artwork_prefer": c.ArtworkPrefer, "language": c.Language, "web": c.Web, "log_file": c.LogFile, "mcp": c.MCP, "mcp_listen": c.MCPListen,
 	}
@@ -294,6 +307,7 @@ func serve(ctx context.Context, cfg serveConfig, log *slog.Logger, ring *logbuf.
 			ClientCmd:         cfg.SteamCmd,
 			LaunchArgs:        cfg.SteamLaunchArgs,
 			ResolutionEngines: cfg.SteamResEngines,
+			Gamescope:         cfg.gamescope(),
 			LibraryInstall:    cfg.SteamLibInstall,
 			Uninstall:         cfg.SteamUninstall,
 			RestartCmd:        cfg.SteamRestartCmd,

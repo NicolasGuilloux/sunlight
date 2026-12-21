@@ -10,5 +10,7 @@ var (
 	clientProcess = func(string) int { return 0 }
 	runningGame   = func(string) uint32 { return 0 }
 	clientSince   = func(string) time.Time { return time.Time{} }
-	killClient    = func(int, bool) {}
+	// STEAM_GAME_LAUNCH_SHELL is a Linux client variable
+	clientLaunchShell = func() (string, bool) { return "", false }
+	killClient        = func(int, bool) {}
 )
